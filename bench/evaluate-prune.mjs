@@ -96,7 +96,7 @@ function measure(list) {
     for (const b of blocksOf(r)) {
       if (b.type === 'text') {
         if (r.type === 'assistant') c.assistantTextChars += b.text.length
-        else if (isSkillBody(b.text)) { c.skillBodies++; c.skillBodyChars += b.text.length }
+        else if (isSkillBody(b.text)) { c.skillBodies += b.text.split(/(?:^|\n)Base directory for this skill:/).length - 1; c.skillBodyChars += b.text.length }
         else if (r.isMeta) c.otherMetaChars += b.text.length
         else { c.prompts++; c.promptChars += b.text.length }
       } else if (b.type === 'tool_use') {
@@ -231,6 +231,21 @@ const parts = {
   promptsAdded: -round((post.totals.promptChars + post.totals.otherMetaChars - pre.totals.promptChars - pre.totals.otherMetaChars) * tokPerTextChar),
 }
 
+// ---- Notices from background tasks and subagents: is each one still in the conversation?
+const postText = JSON.stringify(postRows.map((r) => r.message ?? ''))
+const notices = { before: 0, after: 0, chars: 0, charsLost: 0 }
+for (const r of preRows) {
+  if (r.attachment?.type !== 'queued_command') continue
+  const prompt = String(r.attachment.prompt ?? '')
+  if (!prompt.includes('<task-id>')) continue
+  const body = (prompt.match(/<result>([\s\S]{20,80})/) ?? prompt.match(/<summary>([^<]{10,80})/) ?? [])[1]
+  if (!body) continue
+  notices.before++
+  notices.chars += prompt.length
+  if (postText.includes(JSON.stringify(body).slice(1, -1))) notices.after++
+  else notices.charsLost += prompt.length
+}
+
 // ---- Request shape: tools whose schemas were loaded before and are not after.
 const shapes = new Map(rows.filter((r) => r.type === 'api-request-shape').map((r) => [r.shapeHash, r.shape]))
 const reqs = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.type === 'api-request')
@@ -336,15 +351,20 @@ const regrowth = {
 // multipliers (1-hour write 2x, 5-minute write 1.25x, read 0.1x), not read from this transcript.
 const WRITE = firstPost.write1h ? 2 : 1.25
 const READ = 0.1
+const idle = (Date.parse(firstPost.ts) - Date.parse(lastPre.ts)) / 1000
+// Past its lifetime the cache is gone: the next call writes the whole context, pruned or not,
+// and a prune then makes that write smaller instead of adding one.
+const cacheWasCold = idle > (firstPost.write1h ? 3600 : 300)
 const paid = firstPost.write * WRITE + firstPost.read * READ
-const wouldHavePaid = lastPre.ctx * READ
+const wouldHavePaid = lastPre.ctx * (cacheWasCold ? WRITE : READ)
 const perCallSaving = freed * READ
 const cost = {
   firstCallAfter: { cacheWrite: firstPost.write, cacheRead: firstPost.read, ttl: firstPost.write1h ? '1h' : '5m' },
-  secondsSinceLastCall: round((Date.parse(firstPost.ts) - Date.parse(lastPre.ts)) / 1000),
+  secondsSinceLastCall: round(idle),
+  cacheWasCold,
   extraForTheRewrite: round(paid - wouldHavePaid),
   savedPerLaterCall: round(perCallSaving),
-  callsToBreakEven: round((paid - wouldHavePaid) / perCallSaving, 1),
+  callsToBreakEven: paid > wouldHavePaid ? round((paid - wouldHavePaid) / perCallSaving, 1) : 0,
   callsAfter: postCalls.length - 1,
   netOverTheSession: round(perCallSaving * (postCalls.length - 1) - (paid - wouldHavePaid)),
 }
@@ -354,7 +374,8 @@ const shortenedChars = (byFate.shortened?.charsBefore ?? 0) - (byFate.shortened?
 const boundary = rows[B].compactMetadata ?? {}
 const seen = {
   trigger: boundary.trigger, engineTokensBefore: boundary.preTokens, engineTokensAfterEstimate: boundary.postTokens, durationMs: boundary.durationMs,
-  toast: `compact-by-pruning: ${byFate.shortened?.results ?? 0} tool results shortened (~${Math.round(shortenedChars / 2.2).toLocaleString('en')} tokens), thinking dropped from <rows> older steps, ${(byFate['image-removed']?.results ?? 0) + (byFate['emptied-and-called-an-image']?.results ?? 0)} images removed, all text kept`,
+  toastOpening: `compact-by-pruning: ${byFate.shortened?.results ?? 0} tool results shortened (~${Math.round(shortenedChars / 2.2).toLocaleString('en')} tokens)`,
+  imagesRemoved: (byFate['image-removed']?.results ?? 0) + (byFate['emptied-and-called-an-image']?.results ?? 0),
   hookEstimateOfShare: round(shortenedChars / 2.2 / lastPre.ctx, 3),
 }
 
@@ -367,6 +388,7 @@ console.log(JSON.stringify({
   placeholders: placeholders.map((t) => ({ tool: uses.get(t)?.tool, chars: pre.results.get(t)?.text.length })),
   lost: {
     skillBodies: { before: pre.totals.skillBodies, after: post.totals.skillBodies, chars: pre.totals.skillBodyChars },
+    notices,
     attachments: attDelta,
     toolsUnloaded,
     thinkingBlocks: { before: pre.totals.thinkingBlocks, after: post.totals.thinkingBlocks, engineReport: postRows.find((r) => r.attachment?.type === 'thinking_drop')?.attachment ?? rows.slice(B, firstPost.i).find((r) => r.attachment?.type === 'thinking_drop')?.attachment ?? null },

@@ -681,17 +681,38 @@ process.
 The run was repeated on 2026-11-24 after the plugin was renamed and seated under its new name,
 with the same results on every line of the table.
 
+### Second real session (2026-11-24): v0.2 at work, and where notices really sit
+
+A long session on a front-end project, pruned by hand at 711,920 tokens. The next call reported
+383,157: 46.2% freed. The evaluation is `docs/evaluations/2026-11-24-second-real-prune.md`.
+
+- No result sent as missing, no reply twice, no thinking handed back, the five loaded skills
+  kept whole, and the 80 responses that made several calls are 80 after the prune, the largest
+  with nine calls either way.
+- The cache was cold (75 minutes idle), so the prune made the next call cheaper by 657,530
+  input-token units instead of costing a rewrite.
+- Three of the four subagent reports were lost again. A notice that arrives while a tool is
+  running is not a block of its own in the request: the engine appends it to that tool's
+  result, after the tool's output. The reader only looked at blocks that follow a result. A
+  probe on a scratch session showed it plainly: one result of 1,937 characters in the request,
+  78 in the row. A message typed mid-turn is delivered the same way.
+
+The fix: `readRequest` is handed the rows too, takes what each result in the request holds past
+its row's text, and keeps the blocks `INJECTED_KEPT` names; `applyPrune` appends them to the
+rebuilt result, a blank line before each, which on the probe's session reproduces the request's
+result character for character. `splitInjected` tells a tool's output from what rides on it, so
+a later prune sizes, saves and shortens the output alone.
+
 ### Open
 
-- Not checked in a real interactive session: batches handed back as one message, a prune
-  followed by a resume, and what the person sees in the interface.
-- Not checked at all: an automatic compaction, a subagent's compaction, a message typed
-  mid-turn meeting a prune (it travels as the reports do, and those are covered by unit tests
-  on the request's shape, not end to end).
+- Not checked in a real interactive session: a prune followed by a resume, a notice or a typed
+  message inside a result (fixed after the second real session, checked on a scratch session
+  and by unit tests), and what the person sees in the interface.
+- Not checked at all: an automatic compaction, a subagent's compaction.
 - A prune costs the model its thinking and a cache write, so pruning often is worse than pruning
   once. A trigger has to respect that; none is built.
 - Tool call inputs are the largest part of what a prune leaves (46% of the context after the
-  first real prune) and the plugin does not touch them. The 26 edits after that prune worked
+  first real prune, 50% after the second) and the plugin does not touch them. The 26 edits after that prune worked
   without reading the files again because the Write bodies were still there.
 
 ## Verification before building

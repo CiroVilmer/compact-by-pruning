@@ -18,10 +18,10 @@ the API would not accept back, and leaves a note wherever it removed something.
 ## Status
 
 Early, and used by one person. It is unit-tested, checked against real transcripts and run end
-to end on scratch sessions (`e2e/run.sh`). An earlier version ran on one real long session and
-freed 43% of the context; that session also showed four faults, which are fixed and measured in
-[docs/evaluations/2026-11-19-first-real-prune.md](docs/evaluations/2026-11-19-first-real-prune.md).
-This version has not yet run on a real session.
+to end on scratch sessions (`e2e/run.sh`). It has run on two real long sessions and freed 43%
+and 46% of the context. Both are measured in [docs/evaluations/](docs/evaluations/), faults
+included: the first showed four, and the second showed that one of them, reports from
+subagents, was only half fixed. That last fix has not yet run on a real session.
 
 Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
 compaction (`session.compact`), which is a young API: a new Claude Code version can break it.
