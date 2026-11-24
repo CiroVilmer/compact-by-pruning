@@ -678,6 +678,9 @@ process.
 - The second prune found nothing to remove twice and added no text twice.
 - The guard refused, as it should.
 
+The run was repeated on 2026-11-24 after the plugin was renamed and seated under its new name,
+with the same results on every line of the table.
+
 ### Open
 
 - Not checked in a real interactive session: batches handed back as one message, a prune
