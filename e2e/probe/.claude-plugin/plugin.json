@@ -1,0 +1,5 @@
+{
+  "name": "request-probe",
+  "version": "0.1.0",
+  "description": "Test helper for e2e/run.sh: writes the conversation as the next request will carry it to the file named in PROBE_OUT. Does nothing without it."
+}
