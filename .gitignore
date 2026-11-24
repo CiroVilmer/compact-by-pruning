@@ -1,0 +1,9 @@
+node_modules/
+*.log
+.env
+.env.*
+bench/.cache/
+# Written by the bench: a report names the projects of the machine it ran on.
+bench/reports/
+# Working notes between sessions, not part of the project.
+docs/handoffs/

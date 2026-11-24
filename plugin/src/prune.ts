@@ -1,0 +1,429 @@
+// The pruning itself, as pure functions over the message list a `session.compact` hook is handed.
+// No engine calls here, so it runs under plain Node in the tests and the bench.
+//
+// What it never does: rewrite, reorder or remove user or assistant text.
+//
+// What the engine forces (found in the end-to-end runs, see the design document):
+//   - A message handed back with its `handle` is kept whole; one without is rebuilt from its
+//     text and tool blocks, which is what drops its thinking.
+//   - A kept assistant row keeps the id of the response it came from. When the session is
+//     resumed the engine gathers every stored block with that id, the ones from before the
+//     compaction too: the reply goes out twice and its thinking comes back. So no assistant
+//     row keeps its handle. A kept prompt has no such id, and the engine keeps what it injected
+//     after it (a skill run as a slash command) by itself.
+//   - A tool-result row handed back with its handle stays attached to the ORIGINAL row of its
+//     call, and through it to the whole original conversation, whether or not that call row was
+//     kept too. So no tool-result row ever keeps its handle here, and neither does a call row.
+//   - A rebuilt tool result is text only. An image it held is gone, and a note says so.
+//
+//   - A thinking block is bound to everything sent before it. Once an older message is rebuilt,
+//     the blocks after it fail the API's prefix check (a 400 error on some models), so none is
+//     handed back. Anthropic's rule for a client that cuts older turns is the same.
+//   - Rebuilt rows are sent as one message each. A call has to be followed at once by its result.
+//
+// Before the protected tail: large old tool results are shortened to a head plus a note saying
+// where the rest is. In the tail nothing is shortened.
+// Everywhere: prompts keep their handles, assistant rows are rebuilt, thinking rows are dropped,
+// duplicate rows removed, each result is sent right after its call, and the calls of one
+// response go back as one message.
+
+export type ToolUse = {
+  tool_use_id: string
+  tool: string
+  input: Record<string, unknown>
+  result?: unknown
+  text?: string
+  isError?: true
+}
+export type ToolResult = { tool_use_id: string; text: string; isError: boolean; result?: unknown }
+export type Message = {
+  role: 'user' | 'assistant'
+  text: string
+  toolUses: ToolUse[]
+  toolResults?: ToolResult[]
+  handle?: string
+  uuid?: string
+}
+
+export type Options = {
+  /** Messages at the end in which no tool result is shortened (about ten API calls). */
+  keepNewestMessages: number
+  /** Newest tool output, in characters, that is never shortened (about 40K tokens). */
+  protectToolOutputChars: number
+  /** Results below this size are not worth shortening. */
+  minDropChars: number
+  /** Characters of a shortened result that stay in place. */
+  headChars: number
+  /** Tools whose results always stay whole: a subagent's report is the work it was asked for. */
+  keepTools: readonly string[]
+  /**
+   * How calls the model made together are handed back: `batch` puts the calls of one response
+   * in one message and their results in the next, as the request had them and as the API
+   * documents parallel calls; `pair` gives every call its own message followed by its result.
+   * `batch` needs the request (readRequest) to know which calls went together, and is `pair`
+   * without it.
+   */
+  calls: 'pair' | 'batch'
+}
+
+export const DEFAULTS: Options = {
+  keepNewestMessages: 30,
+  protectToolOutputChars: 100_000,
+  minDropChars: 1500,
+  headChars: 300,
+  keepTools: ['Agent', 'Task'],
+  calls: 'batch',
+}
+
+/** Tools whose output is a file on disk: a wrong cut costs one more Read. */
+const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
+
+export type Truncation = { tool_use_id: string; tool: string; text: string; file?: string }
+export type Plan = { tail: number; truncations: Map<string, Truncation> }
+export type Stats = {
+  messagesBefore: number
+  messagesAfter: number
+  rebuilt: number
+  thinkingRowsDropped: number
+  duplicatesDropped: number
+  resultsShortened: number
+  resultsKeptUnsaved: number
+  charsRemoved: number
+  imagesRemoved: number
+  imagesRemovedInTail: number
+  toolSearchesCleared: number
+  injectedKept: number
+  injectedChars: number
+}
+
+const isImage = (x: unknown): boolean =>
+  typeof x === 'object' && x !== null && (x as { type?: unknown }).type === 'image'
+/** A result that holds something a text rebuild cannot carry. */
+export function holdsImage(r: ToolResult): boolean {
+  if (isImage(r.result)) return true
+  if (Array.isArray(r.result) && r.result.some(isImage)) return true
+  // A result with no text at all only makes sense as non-text content.
+  return r.text.trim().length === 0 && !r.isError
+}
+
+/**
+ * The tools a ToolSearch result loaded, when the result is nothing but that: its content is a
+ * reference with no text, which a text rebuild cannot carry, so the prune unloads them.
+ */
+export function loadedTools(r: ToolResult, use: ToolUse | undefined): string[] | undefined {
+  if (use?.tool !== 'ToolSearch' || r.isError || r.text.trim().length > 0) return undefined
+  const matches = (r.result as { matches?: unknown } | undefined)?.matches
+  return Array.isArray(matches) ? matches.filter((m): m is string => typeof m === 'string') : []
+}
+
+/** What stands in for the tools a ToolSearch result had loaded. */
+export function toolSearchNote(tools: readonly string[]): string {
+  const which = tools.length ? tools.join(', ') : 'the tools it found'
+  return `[compact-by-pruning: this ToolSearch result had loaded ${which}. Freeing context unloaded what it loaded: run ToolSearch again first.]`
+}
+
+/** One message of the request, as `$.session.messages({ as: 'api' })` returns it. */
+export type ApiMessage = { role: string; content: unknown }
+export type Request = {
+  /** tool_use_id to the injected text that followed that call's result, in order. */
+  after: Map<string, string[]>
+  /** Injected text next to tool results that is not kept: listings, reminders, hook output. */
+  left: { blocks: number; chars: number }
+  /** tool_use_id to the position of the assistant message that made the call. */
+  batchOf: Map<string, number>
+}
+
+/**
+ * Injected text worth keeping, by how the engine opens it. Anything else the engine puts next
+ * to a tool result it either sends again after a compaction (listings, instructions) or is a
+ * note about one moment (hook output, reminders).
+ */
+const INJECTED_KEPT: readonly RegExp[] = [
+  // The body of a loaded skill.
+  /^Base directory for this skill:/,
+  // A background task or subagent reporting back.
+  /^<system-reminder>\s*\[SYSTEM NOTIFICATION - NOT USER INPUT\]/,
+  // What the user typed while the agent was working.
+  /^<system-reminder>\s*The user sent a new message while you were working:/,
+]
+
+/**
+ * Reads from the request what the rows handed to the hook do not say: the text the engine
+ * injected next to tool results, and which calls were made in the same response. A compaction
+ * answered by a hook does not put injected text back, so the pruner has to.
+ */
+export function readRequest(api: readonly ApiMessage[]): Request {
+  const after = new Map<string, string[]>()
+  const left = { blocks: 0, chars: 0 }
+  const batchOf = new Map<string, number>()
+  api.forEach((m, position) => {
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) return
+    for (const b of m.content as { type?: unknown; id?: unknown }[]) if (b?.type === 'tool_use' && typeof b.id === 'string') batchOf.set(b.id, position)
+  })
+  for (const m of api) {
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue
+    // Only text after a tool result: what follows a prompt the engine keeps by itself.
+    let anchor: string | undefined
+    for (const b of m.content as { type?: unknown; text?: unknown; tool_use_id?: unknown }[]) {
+      if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') anchor = b.tool_use_id
+      if (b?.type !== 'text' || typeof b.text !== 'string' || anchor === undefined) continue
+      const text = b.text
+      if (INJECTED_KEPT.some((opening) => opening.test(text))) after.set(anchor, [...(after.get(anchor) ?? []), text])
+      else {
+        left.blocks++
+        left.chars += text.length
+      }
+    }
+  }
+  return { after, left, batchOf }
+}
+
+/** Decides where the tail starts and which tool results to shorten. Nothing is changed yet. */
+export function planPrune(messages: readonly Message[], options: Options = DEFAULTS): Plan {
+  const results = new Map<string, { index: number; result: ToolResult }>()
+  messages.forEach((m, index) => {
+    for (const result of m.toolResults ?? []) results.set(result.tool_use_id, { index, result })
+  })
+
+  // The tail starts at a user prompt or right after tool results, and never while a call is
+  // still waiting for its result: only complete exchanges are shortened.
+  const open: number[] = []
+  // By id, so a call row the engine hands over twice is still one pending call.
+  const waiting = new Set<string>()
+  messages.forEach((m, index) => {
+    open[index] = waiting.size
+    if (m.role === 'assistant') for (const use of m.toolUses) if ((results.get(use.tool_use_id)?.index ?? Infinity) > index) waiting.add(use.tool_use_id)
+    for (const result of m.toolResults ?? []) waiting.delete(result.tool_use_id)
+  })
+  const hasResults = (m: Message | undefined): boolean => (m?.toolResults?.length ?? 0) > 0
+  const safe = (t: number): boolean => {
+    const m = messages[t]
+    if (t === 0 || !m) return true
+    if (open[t] !== 0) return false
+    return m.role === 'user' ? !hasResults(m) : hasResults(messages[t - 1])
+  }
+  let tail = Math.max(0, messages.length - options.keepNewestMessages)
+  while (!safe(tail)) tail--
+
+  const calls: { index: number; use: ToolUse }[] = []
+  const seen = new Set<string>()
+  messages.forEach((m, index) => {
+    if (m.role !== 'assistant') return
+    for (const use of m.toolUses) {
+      if (seen.has(use.tool_use_id)) continue
+      seen.add(use.tool_use_id)
+      calls.push({ index, use })
+    }
+  })
+  const outputOf = (use: ToolUse): string => results.get(use.tool_use_id)?.result.text ?? use.text ?? ''
+
+  const recent = new Set<string>()
+  let protectedChars = 0
+  for (let k = calls.length - 1; k >= 0 && protectedChars < options.protectToolOutputChars; k--) {
+    protectedChars += outputOf(calls[k]!.use).length
+    recent.add(calls[k]!.use.tool_use_id)
+  }
+
+  const truncations = new Map<string, Truncation>()
+  for (const { index, use } of calls) {
+    const found = results.get(use.tool_use_id)
+    if (index >= tail || (found && found.index >= tail)) continue
+    if (recent.has(use.tool_use_id) || options.keepTools.includes(use.tool)) continue
+    // A failure is evidence the agent still learns from; it stays.
+    if (found?.result.isError || use.isError) continue
+    const text = outputOf(use)
+    if (text.length < options.minDropChars) continue
+    const file = FILE_TOOLS.has(use.tool) && typeof use.input.file_path === 'string' ? use.input.file_path : undefined
+    truncations.set(use.tool_use_id, { tool_use_id: use.tool_use_id, tool: use.tool, text, ...(file ? { file } : {}) })
+  }
+  return { tail, truncations }
+}
+
+/** What a shortened result reads as: its start, then where the rest went. */
+export function shortened(t: Truncation, savedAt: string | undefined, headChars: number): string {
+  const removed = t.text.length - headChars
+  const where = [
+    t.file ? `Read ${t.file} again if you need it.` : '',
+    savedAt ? `The full output is saved at ${savedAt}.` : '',
+  ].filter(Boolean).join(' ')
+  return `${t.text.slice(0, headChars)}\n[compact-by-pruning: ${removed} of ${t.text.length} characters of this ${t.tool} result were removed to free context. What is above is not the whole output. ${where}]`
+}
+
+/** What stands in for an image a rebuilt result cannot carry. */
+export function imageNote(tool: string, file: string | undefined): string {
+  return `[compact-by-pruning: this ${tool} result held an image, which was removed to free context. ${file ? `Read ${file} again to see it.` : 'It cannot be shown again; take a new one if you need it.'}]`
+}
+
+/**
+ * Builds the pruned message list.
+ * @param saved tool_use_id to the path its full output was saved at. A result that is neither
+ *   saved nor a file on disk is left whole: there would be nowhere to get it back from.
+ * @param request what readRequest found: injected text is handed back whole, in the same place,
+ *   and with `calls: 'batch'` the calls of one response share a message.
+ */
+export function applyPrune(
+  messages: readonly Message[],
+  plan: Plan,
+  saved: ReadonlyMap<string, string>,
+  options: Options = DEFAULTS,
+  request: { after?: ReadonlyMap<string, readonly string[]>; batchOf?: ReadonlyMap<string, number> } = {},
+): { messages: Message[]; stats: Stats } {
+  const stats: Stats = {
+    messagesBefore: messages.length,
+    messagesAfter: 0,
+    rebuilt: 0,
+    thinkingRowsDropped: 0,
+    duplicatesDropped: 0,
+    resultsShortened: 0,
+    resultsKeptUnsaved: 0,
+    charsRemoved: 0,
+    imagesRemoved: 0,
+    imagesRemovedInTail: 0,
+    toolSearchesCleared: 0,
+    injectedKept: 0,
+    injectedChars: 0,
+  }
+  const replacement = new Map<string, string>()
+  for (const t of plan.truncations.values()) {
+    const savedAt = saved.get(t.tool_use_id)
+    if (!savedAt && !t.file) {
+      stats.resultsKeptUnsaved++
+      continue
+    }
+    const text = shortened(t, savedAt, options.headChars)
+    if (text.length >= t.text.length) continue
+    replacement.set(t.tool_use_id, text)
+    stats.resultsShortened++
+    stats.charsRemoved += t.text.length - text.length
+  }
+
+  const uses = new Map<string, ToolUse>()
+  for (const m of messages) for (const t of m.toolUses) if (!uses.has(t.tool_use_id)) uses.set(t.tool_use_id, t)
+
+  // Where each result first appears, and how many results of each row are still to be sent: a
+  // result is sent right after its call, and the text of its row rides with the row's last one.
+  type Placed = { index: number; result: ToolResult }
+  const home = new Map<string, Placed>()
+  const pending: number[] = []
+  messages.forEach((m, index) => {
+    for (const result of m.toolResults ?? []) {
+      if (home.has(result.tool_use_id)) continue
+      home.set(result.tool_use_id, { index, result })
+      pending[index] = (pending[index] ?? 0) + 1
+    }
+  })
+
+  const out: Message[] = []
+  let run = new Set<string>()
+  const callsSent = new Set<string>()
+  const resultsSent = new Set<string>()
+  // After an earlier prune the rows already hold what was injected then.
+  const userTexts = messages.filter((m) => m.role === 'user' && m.text).map((m) => m.text)
+  /**
+   * The results of these calls as rebuilt rows: the texts of every row they complete and of what
+   * was injected after them, and the results themselves.
+   */
+  const rebuild = (list: Placed[]): { texts: string[]; toolResults: ToolResult[] } => {
+    const texts: string[] = []
+    const toolResults = list.map(({ index, result: r }) => {
+      resultsSent.add(r.tool_use_id)
+      pending[index]!--
+      if (pending[index] === 0 && messages[index]!.text) texts.push(messages[index]!.text)
+      for (const extra of request.after?.get(r.tool_use_id) ?? []) {
+        if (userTexts.some((t) => t.includes(extra))) continue
+        texts.push(extra)
+        stats.injectedKept++
+        stats.injectedChars += extra.length
+      }
+      let text = replacement.get(r.tool_use_id) ?? r.text
+      const loaded = loadedTools(r, uses.get(r.tool_use_id))
+      if (loaded) {
+        text = toolSearchNote(loaded)
+        stats.toolSearchesCleared++
+      } else if (holdsImage(r)) {
+        const use = uses.get(r.tool_use_id)
+        const file = use && FILE_TOOLS.has(use.tool) && typeof use.input.file_path === 'string' ? use.input.file_path : undefined
+        text = [text.trim(), imageNote(use?.tool ?? 'tool', file)].filter(Boolean).join('\n')
+        stats.imagesRemoved++
+        if (index >= plan.tail) stats.imagesRemovedInTail++
+      }
+      return { tool_use_id: r.tool_use_id, text, isError: r.isError }
+    })
+    return { texts, toolResults }
+  }
+  /** The newest batch, while nothing has been sent after it: a call of the same response joins it. */
+  let open: { batch: number; calls: Message; results: Message | undefined; texts: string[]; end: number } | undefined
+  /** One user row holding these results, right after the calls they answer. */
+  const sendResults = (list: Placed[], into?: NonNullable<typeof open>): void => {
+    const { texts, toolResults } = rebuild(list)
+    if (into?.results) {
+      into.results.toolResults!.push(...toolResults)
+      into.texts.push(...texts)
+      into.results.text = into.texts.join('\n')
+    } else {
+      const row: Message = { role: 'user', text: texts.join('\n'), toolUses: [], toolResults }
+      out.push(row)
+      if (into) {
+        into.results = row
+        into.texts = texts
+      }
+    }
+  }
+  messages.forEach((m, index) => {
+    if (m.role === 'user') {
+      run = new Set()
+      const own = m.toolResults ?? []
+      // A prompt keeps its handle: it may carry more than text, and the engine links it in place,
+      // together with what it injected after it.
+      if (own.length === 0) {
+        out.push(m)
+        return
+      }
+      // Sent here only when its call was never handed over; otherwise it already went out.
+      const fresh = own.filter((r) => !resultsSent.has(r.tool_use_id))
+      if (fresh.length > 0) sendResults(fresh.map((result) => ({ index, result })))
+      else if (own.some((r) => home.get(r.tool_use_id)!.index !== index)) stats.duplicatesDropped++
+      return
+    }
+    const isCall = m.toolUses.length > 0
+    // A thinking row goes, in the tail too: its block is bound to everything sent before it, and
+    // older messages have just been rebuilt. Kept, it fails the API's prefix check.
+    if (m.text.length === 0 && !isCall) {
+      stats.thinkingRowsDropped++
+      return
+    }
+    const key = isCall ? `tools:${m.toolUses.map((t) => t.tool_use_id).join(',')}` : `text:${m.text}`
+    if (run.has(key) || (isCall && m.toolUses.every((t) => callsSent.has(t.tool_use_id)))) {
+      stats.duplicatesDropped++
+      return
+    }
+    run.add(key)
+    for (const t of m.toolUses) callsSent.add(t.tool_use_id)
+    stats.rebuilt++
+    const toolUses = m.toolUses.map((t) => ({
+      tool_use_id: t.tool_use_id,
+      tool: t.tool,
+      input: t.input,
+      ...(replacement.has(t.tool_use_id) ? { text: replacement.get(t.tool_use_id)! } : t.text === undefined ? {} : { text: t.text }),
+      ...(t.isError ? { isError: true as const } : {}),
+    }))
+    // Each call is followed at once by its own result. Left where the engine handed them, the
+    // results of a batch of calls come after the whole batch, and every call but the last is
+    // sent with "[Tool result missing due to internal error]" in place of its result.
+    const answers = m.toolUses.map((t) => home.get(t.tool_use_id)).filter((h): h is Placed => h !== undefined && h.index > index && !resultsSent.has(h.result.tool_use_id))
+    const batch = options.calls === 'batch' && isCall ? request.batchOf?.get(m.toolUses[0]!.tool_use_id) : undefined
+    // A call of the response that made the newest batch joins it, unless something was said or
+    // sent in between: then joining would move it.
+    const joins = open !== undefined && batch === open.batch && out.length === open.end && m.text.length === 0
+    if (joins) open!.calls.toolUses.push(...toolUses)
+    else {
+      const calls: Message = { role: 'assistant', text: m.text, toolUses }
+      out.push(calls)
+      open = batch === undefined ? undefined : { batch, calls, results: undefined, texts: [], end: out.length }
+    }
+    if (answers.length > 0) sendResults(answers, open)
+    if (open) open.end = out.length
+  })
+  stats.messagesAfter = out.length
+  return { messages: out, stats }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "compact-by-pruning",
+  "description": "A compaction for Claude Code that prunes the conversation instead of summarising it.",
+  "owner": {
+    "name": "Ciro Vilmer",
+    "url": "https://github.com/CiroVilmer"
+  },
+  "plugins": [
+    {
+      "name": "compact-by-pruning",
+      "source": "./plugin",
+      "description": "Answers a compaction with the same conversation, pruned instead of summarised. Off unless COMPACT_BY_PRUNING=on."
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+# Every file is stored and checked out with LF: the shell scripts break with CRLF, and the seated
+# copy of the plugin is compared byte for byte with this one.
+* text=auto eol=lf

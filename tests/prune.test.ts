@@ -1,0 +1,398 @@
+// Run: node --test tests/prune.test.ts
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { DEFAULTS, applyPrune, planPrune, readRequest, shortened } from '../plugin/src/prune.ts'
+import type { ApiMessage, Message, Options } from '../plugin/src/prune.ts'
+
+const big = (tag: string) => Array.from({ length: 80 }, (_, k) => `${tag} line ${k} with enough text to be a real line`).join('\n')
+const user = (text: string): Message => ({ role: 'user', text, toolUses: [], handle: `h-${text}` })
+const say = (text: string): Message => ({ role: 'assistant', text, toolUses: [], handle: `h-${text}` })
+const thinking = (n: number): Message => ({ role: 'assistant', text: '', toolUses: [], handle: `think-${n}` })
+const call = (id: string, tool: string, input: Record<string, unknown>): Message => ({
+  role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool, input }], handle: `call-${id}`,
+})
+const result = (id: string, text: string, isError = false): Message => ({
+  role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: id, text, isError }], handle: `res-${id}`,
+})
+/** A tail of small recent messages, so everything before it is old. */
+const tail = (n: number): Message[] => Array.from({ length: n }, (_, k) => (k % 2 ? say(`recent answer ${k}`) : user(`recent prompt ${k}`)))
+const opts: Options = { ...DEFAULTS, keepNewestMessages: 6, protectToolOutputChars: 0 }
+const prune = (messages: Message[], saved: [string, string][] = [], o: Options = opts) => applyPrune(messages, planPrune(messages, o), new Map(saved), o)
+/** What a pruned list reads as, one word per row: enough to see the order of calls and results. */
+const shape = (list: Message[]) => list.map((m) => (m.toolUses.length ? `call:${m.toolUses.map((t) => t.tool_use_id).join('+')}` : m.toolResults?.length ? `result:${m.toolResults.map((r) => r.tool_use_id).join('+')}` : m.text ? `${m.role}:${m.text}` : 'thinking'))
+
+test('user and assistant text is never changed, removed or reordered', () => {
+  const messages = [user('fix the parser'), thinking(1), say('I will read it'), call('t1', 'Read', { file_path: 'a.ts' }), result('t1', big('a')), say('done reading'), ...tail(6)]
+  const { messages: out } = prune(messages)
+  const texts = (list: Message[]) => list.filter((m) => m.text).map((m) => `${m.role}:${m.text}`)
+  assert.deepEqual(texts(out), texts(messages))
+})
+
+test('thinking-only rows are dropped and assistant rows come back without a handle', () => {
+  const messages = [user('q'), thinking(1), thinking(2), say('answer'), ...tail(6)]
+  const { messages: out, stats } = prune(messages)
+  assert.equal(stats.thinkingRowsDropped, 2)
+  assert.equal(out.length, messages.length - 2)
+  const rebuilt = out.find((m) => m.text === 'answer')!
+  assert.equal(rebuilt.handle, undefined)
+  assert.equal(stats.rebuilt, 4, 'the old answer and the three of the tail')
+})
+
+test('the prompts of the protected tail are handed back as the very same objects', () => {
+  const recent = tail(6)
+  const messages = [user('q'), thinking(1), say('answer'), ...recent]
+  const { messages: out } = prune(messages)
+  recent.filter((m) => m.role === 'user').forEach((m) => assert.ok(out.includes(m)))
+  assert.deepEqual(shape(out).slice(-6), shape(recent))
+})
+
+test('the tail never starts inside an assistant run', () => {
+  const messages = [user('q'), say('one'), say('two'), say('three'), say('four')]
+  const plan = planPrune(messages, { ...opts, keepNewestMessages: 2 })
+  assert.equal(plan.tail, 0)
+})
+
+test('an old large result is shortened on both sides of the call and points at the file', () => {
+  const messages = [user('q'), call('t1', 'Read', { file_path: 'src/a.ts' }), result('t1', big('a')), say('ok'), ...tail(6)]
+  const { messages: out, stats } = prune(messages)
+  const res = out.find((m) => m.toolResults?.[0]?.tool_use_id === 't1')!
+  assert.equal(stats.resultsShortened, 1)
+  assert.ok(res.toolResults![0]!.text.startsWith(big('a').slice(0, 300)))
+  assert.match(res.toolResults![0]!.text, /not the whole output/)
+  assert.match(res.toolResults![0]!.text, /Read src\/a\.ts again/)
+  assert.equal(res.handle, undefined)
+  assert.ok(res.toolResults![0]!.text.length < 800)
+  assert.ok(stats.charsRemoved > big('a').length - 800)
+})
+
+test('output that is not a file is shortened only when it was saved', () => {
+  const messages = [user('q'), call('t1', 'Bash', { command: 'npm test' }), result('t1', big('test')), say('ok'), ...tail(6)]
+  const unsaved = prune(messages)
+  assert.equal(unsaved.stats.resultsShortened, 0)
+  assert.equal(unsaved.stats.resultsKeptUnsaved, 1)
+  assert.equal(unsaved.messages.find((m) => m.toolResults)!.toolResults![0]!.text, big('test'))
+  const saved = prune(messages, [['t1', '/drawer/t1.txt']])
+  assert.equal(saved.stats.resultsShortened, 1)
+  assert.match(saved.messages.find((m) => m.toolResults)!.toolResults![0]!.text, /saved at \/drawer\/t1\.txt/)
+})
+
+test('small results, errors and subagent reports stay whole', () => {
+  const messages = [
+    user('q'),
+    call('small', 'Read', { file_path: 'tiny.ts' }), result('small', 'short file'),
+    call('err', 'Bash', { command: 'npm test' }), result('err', big('failure'), true),
+    call('agent', 'Agent', { prompt: 'do it' }), result('agent', big('report')),
+    say('ok'), ...tail(6),
+  ]
+  const { stats, messages: out } = prune(messages, [['err', '/d/err.txt'], ['agent', '/d/agent.txt']])
+  assert.equal(stats.resultsShortened, 0)
+  for (const id of ['small', 'err', 'agent']) {
+    const before = messages.find((m) => m.toolResults?.[0]?.tool_use_id === id)!.toolResults![0]!
+    const after = out.find((m) => m.toolResults?.[0]?.tool_use_id === id)!.toolResults![0]!
+    assert.equal(after.text, before.text, `${id} result keeps its whole text`)
+    assert.equal(after.isError, before.isError)
+  }
+})
+
+test('a call and its result are always on the same side of the tail', () => {
+  const side = (list: Message[]) => {
+    const calls = new Map<string, boolean>()
+    const results = new Map<string, boolean>()
+    for (const m of list) {
+      for (const t of m.toolUses) calls.set(t.tool_use_id, m.handle !== undefined)
+      for (const r of m.toolResults ?? []) results.set(r.tool_use_id, m.handle !== undefined)
+    }
+    for (const [id, kept] of calls) assert.equal(results.get(id), kept, `${id}: call and result differ`)
+  }
+  const turn = (n: number): Message[] => [user(`prompt ${n}`), thinking(n), call(`a${n}`, 'Read', { file_path: `a${n}.ts` }), result(`a${n}`, 'short'), call(`b${n}`, 'Bash', { command: 'ls' }), result(`b${n}`, big(`b${n}`)), say(`answer ${n}`)]
+  const messages = [...turn(1), ...turn(2), ...turn(3)]
+  for (let keep = 1; keep <= messages.length; keep++) {
+    const o = { ...opts, keepNewestMessages: keep }
+    const plan = planPrune(messages, o)
+    const { messages: out } = applyPrune(messages, plan, new Map([...plan.truncations.keys()].map((id) => [id, `/d/${id}`])), o)
+    side(out)
+    const before = out.slice(0, out.length - (messages.length - plan.tail))
+    assert.ok(before.every((m) => !(m.toolResults?.length) || m.handle === undefined), 'no result row before the tail keeps its handle')
+  }
+})
+
+test('the tail can start in the middle of a long turn, right after tool results', () => {
+  const messages = [user('one long task'), call('t1', 'Read', { file_path: 'a.ts' }), result('t1', big('a')), call('t2', 'Read', { file_path: 'b.ts' }), result('t2', big('b')), call('t3', 'Bash', { command: 'ls' }), result('t3', 'x'), say('done')]
+  const plan = planPrune(messages, { ...opts, keepNewestMessages: 4 })
+  assert.equal(plan.tail, 3, 'starts at the call after the first result, not at the prompt')
+  assert.deepEqual([...plan.truncations.keys()], ['t1'])
+})
+
+test('a result row handed over twice is sent once', () => {
+  const messages = [user('q'), call('t1', 'Read', { file_path: 'a.ts' }), result('t1', 'short'), result('t1', 'short'), say('ok'), ...tail(6)]
+  const { messages: out, stats } = prune(messages)
+  assert.equal(out.filter((m) => m.toolResults?.[0]?.tool_use_id === 't1').length, 1)
+  assert.equal(stats.duplicatesDropped, 1)
+})
+
+test('the newest tool output is protected by size, wherever the tail starts', () => {
+  const messages = [user('q'), call('old', 'Read', { file_path: 'old.ts' }), result('old', big('old')), call('new', 'Read', { file_path: 'new.ts' }), result('new', big('new')), say('ok'), ...tail(6)]
+  const { stats, messages: out } = prune(messages, [], { ...opts, protectToolOutputChars: 1000 })
+  assert.equal(stats.resultsShortened, 1)
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 'new')!.toolResults![0]!.text, big('new'))
+})
+
+test('a call whose result sits in the protected tail is left alone', () => {
+  const messages = [user('q'), call('t1', 'Read', { file_path: 'a.ts' }), user('interrupt'), result('t1', big('a')), say('ok'), user('next')]
+  const plan = planPrune(messages, { ...opts, keepNewestMessages: 3 })
+  assert.equal(plan.truncations.size, 0)
+  assert.equal(plan.tail, 0, 'the tail moves back past the pending call')
+})
+
+test('duplicate assistant rows handed over after an earlier pruned compaction are removed', () => {
+  const messages = [
+    user('q'),
+    thinking(1), thinking(1),
+    call('t1', 'Read', { file_path: 'a.ts' }), call('t1', 'Read', { file_path: 'a.ts' }),
+    result('t1', 'short'),
+    say('answer'), say('answer'),
+    ...tail(6),
+  ]
+  const { messages: out, stats } = prune(messages)
+  assert.equal(stats.duplicatesDropped, 2)
+  const ids = out.flatMap((m) => (m.role === 'assistant' ? m.toolUses.map((t) => t.tool_use_id) : []))
+  assert.deepEqual(ids, ['t1'], 'no tool call is sent twice')
+  assert.equal(out.filter((m) => m.text === 'answer').length, 1)
+})
+
+test('the same answer given in two different turns is not treated as a duplicate', () => {
+  const messages = [user('q1'), say('yes'), user('q2'), say('yes'), ...tail(6)]
+  const { messages: out, stats } = prune(messages)
+  assert.equal(stats.duplicatesDropped, 0)
+  assert.equal(out.filter((m) => m.text === 'yes').length, 2)
+})
+
+test('every tool result still has its call, and every call its result', () => {
+  const messages = [
+    user('q'),
+    call('t1', 'Read', { file_path: 'a.ts' }), result('t1', big('a')),
+    call('t2', 'Bash', { command: 'ls' }), result('t2', big('listing')),
+    say('ok'), ...tail(6),
+  ]
+  const { messages: out } = prune(messages, [['t2', '/d/t2.txt']])
+  const calls = out.flatMap((m) => m.toolUses.map((t) => t.tool_use_id))
+  const results = out.flatMap((m) => (m.toolResults ?? []).map((r) => r.tool_use_id))
+  assert.deepEqual(calls.sort(), results.sort())
+})
+
+test('a note is never longer than what it replaces', () => {
+  const t = { tool_use_id: 'x', tool: 'Bash', text: 'a'.repeat(350) }
+  assert.ok(shortened(t, '/d/x.txt', 300).length > t.text.length)
+  const messages = [user('q'), call('x', 'Bash', { command: 'c' }), result('x', t.text), say('ok'), ...tail(6)]
+  const { stats } = prune(messages, [['x', '/d/x.txt']], { ...opts, minDropChars: 100 })
+  assert.equal(stats.resultsShortened, 0)
+})
+
+test('no tool call or tool result row keeps its handle, in the tail either', () => {
+  const messages = [user('old'), call('t1', 'Read', { file_path: 'a.ts' }), result('t1', big('a')), say('ok'), user('new'), thinking(9), call('t2', 'Read', { file_path: 'b.ts' }), result('t2', big('b')), say('done')]
+  const o = { ...opts, keepNewestMessages: 5 }
+  const plan = planPrune(messages, o)
+  assert.equal(plan.tail, 4)
+  const { messages: out } = applyPrune(messages, plan, new Map(), o)
+  for (const m of out) if (m.toolUses.length || m.toolResults?.length) assert.equal(m.handle, undefined)
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 't2')!.toolResults![0]!.text, big('b'), 'a tail result is rebuilt whole')
+  assert.ok(out.includes(messages[4]!), 'the tail prompt keeps its handle')
+})
+
+test('no thinking row is handed back, in the newest messages either', () => {
+  // A thinking block is bound to everything sent before it. Once an older message is rebuilt,
+  // every block after it fails the API's prefix check: a 400 error on some models, stale
+  // reasoning on the rest. Anthropic's rule for a client that cuts older turns is to remove the
+  // thinking of the turns it keeps.
+  const messages = [user('old'), thinking(0), say('old answer'), user('new'), thinking(1), call('t1', 'Bash', { command: 'ls' }), result('t1', 'x'), thinking(2), say('done'), user('last'), thinking(3), say('plain')]
+  const o = { ...opts, keepNewestMessages: 9 }
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, o), new Map(), o)
+  assert.deepEqual(shape(out), ['user:old', 'assistant:old answer', 'user:new', 'call:t1', 'result:t1', 'assistant:done', 'user:last', 'assistant:plain'])
+  assert.equal(stats.thinkingRowsDropped, 4)
+})
+
+test('an image in a tool result is replaced by a note, and counted', () => {
+  const image: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'p', text: '', isError: false, result: { type: 'image', file: {} } }], handle: 'res-p' }
+  const shot: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 's', text: 'page title: Home', isError: false, result: [{ type: 'text' }, { type: 'image' }] }], handle: 'res-s' }
+  const messages = [user('old'), call('p', 'Read', { file_path: 'plot.png' }), image, say('seen'), user('new'), call('s', 'mcp__browser__screenshot', {}), shot, say('done')]
+  const o = { ...opts, keepNewestMessages: 4 }
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, o), new Map(), o)
+  const text = (id: string) => out.find((m) => m.toolResults?.[0]?.tool_use_id === id)!.toolResults![0]!.text
+  assert.match(text('p'), /held an image/)
+  assert.match(text('p'), /Read plot.png again/)
+  assert.ok(text('s').startsWith('page title: Home'), 'the text of a result with an image stays')
+  assert.match(text('s'), /cannot be shown again/)
+  assert.equal(stats.imagesRemoved, 2)
+  assert.equal(stats.imagesRemovedInTail, 1)
+})
+
+test('each call of a parallel batch is followed at once by its own result', () => {
+  // The engine hands some parallel batches over as call, call, call, result, result, result. Sent
+  // back in that order each rebuilt row is its own message, and every call but the last gets
+  // "[Tool result missing due to internal error]" in place of its result.
+  const messages = [user('q'), call('a', 'Bash', { command: 'git status' }), call('b', 'Grep', { pattern: 'x' }), call('c', 'Skill', { skill: 's' }), result('a', 'clean'), result('b', 'two hits'), result('c', 'Launching skill: s'), say('ok'), ...tail(6)]
+  const { messages: out, stats } = prune(messages)
+  assert.deepEqual(shape(out).slice(0, 8), ['user:q', 'call:a', 'result:a', 'call:b', 'result:b', 'call:c', 'result:c', 'assistant:ok'])
+  assert.equal(stats.duplicatesDropped, 0, 'a result moved next to its call is not a duplicate')
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 'b')!.toolResults![0]!.text, 'two hits')
+})
+
+test('a parallel batch in the protected tail is paired the same way', () => {
+  const messages = [user('old'), say('old answer'), user('new'), thinking(1), call('a', 'Read', { file_path: 'a.ts' }), call('b', 'Read', { file_path: 'b.ts' }), result('a', 'file a'), result('b', 'file b'), say('done')]
+  const o = { ...opts, keepNewestMessages: 7 }
+  const { messages: out } = applyPrune(messages, planPrune(messages, o), new Map(), o)
+  assert.deepEqual(shape(out), ['user:old', 'assistant:old answer', 'user:new', 'call:a', 'result:a', 'call:b', 'result:b', 'assistant:done'])
+})
+
+test('text that came on a result row is kept once when its results move', () => {
+  const noted: Message = { role: 'user', text: 'the linter also ran', toolUses: [], toolResults: [{ tool_use_id: 'a', text: 'ok a', isError: false }, { tool_use_id: 'b', text: 'ok b', isError: false }], handle: 'res-ab' }
+  const messages = [user('q'), call('a', 'Bash', { command: 'one' }), call('b', 'Bash', { command: 'two' }), noted, say('ok'), ...tail(6)]
+  const { messages: out } = prune(messages)
+  assert.deepEqual(shape(out).slice(1, 5), ['call:a', 'result:a', 'call:b', 'result:b'])
+  assert.deepEqual(out.filter((m) => m.text === 'the linter also ran').map((m) => m.toolResults![0]!.tool_use_id), ['b'], 'the text rides with the last result of its row')
+})
+
+test('a ToolSearch result is not called an image: its note names the tools and says to search again', () => {
+  // Its content is a reference that loads a tool, with no text. A rebuilt result cannot carry
+  // it, so the tools are unloaded; calling that an image leaves the agent with a wrong picture.
+  const found: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 's', text: '', isError: false, result: { matches: ['WebFetch', 'WebSearch'], query: 'select:WebFetch,WebSearch' } }], handle: 'res-s' }
+  const messages = [user('q'), call('s', 'ToolSearch', { query: 'select:WebFetch,WebSearch' }), found, say('ok'), user('new'), say('done')]
+  const o = { ...opts, keepNewestMessages: 2 }
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, o), new Map(), o)
+  const text = out.find((m) => m.toolResults?.[0]?.tool_use_id === 's')!.toolResults![0]!.text
+  assert.doesNotMatch(text, /image/)
+  assert.match(text, /WebFetch, WebSearch/)
+  assert.match(text, /ToolSearch again/)
+  assert.equal(stats.imagesRemoved, 0)
+  assert.equal(stats.toolSearchesCleared, 1)
+})
+
+test('a ToolSearch result in the newest messages does not count as an image there', () => {
+  const found: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 's', text: '', isError: false, result: { matches: ['Monitor'] } }], handle: 'res-s' }
+  const messages = [user('old'), say('old answer'), user('new'), call('s', 'ToolSearch', { query: 'select:Monitor' }), found, say('done')]
+  const o = { ...opts, keepNewestMessages: 4 }
+  const { stats } = applyPrune(messages, planPrune(messages, o), new Map(), o)
+  assert.equal(stats.imagesRemovedInTail, 0, 'a prune asked for by hand is not refused over it')
+})
+
+// What the engine injects next to tool results, as the request carries it. The hook is handed
+// rows without any of it; `$.session.messages({ as: 'api' })` is where it can be read.
+const SKILL = 'Base directory for this skill: C:/Users/me/.claude/skills/stop-slop\n\n# Stop Slop\n\nCut filler phrases.'
+const REPORT = '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>a1</task-id>\n<result>The build finished with two warnings.</result>\n</task-notification>\n</system-reminder>'
+const MIDTURN = '<system-reminder>\nThe user sent a new message while you were working:\nAlso update the changelog.\n\nThis is how Claude Code surfaces messages the user sends mid-turn.\n</system-reminder>'
+const LISTING = '<system-reminder>\nThe following deferred tools are now available via ToolSearch.\nmcp__x__y\n</system-reminder>'
+const HOOK = '<system-reminder>\nPostToolUse:Write hook additional context: no issues found.\n</system-reminder>'
+const apiUse = (id: string, name: string) => ({ type: 'tool_use', id, name, input: {} })
+const apiResult = (id: string, content: string) => ({ type: 'tool_result', tool_use_id: id, content })
+const apiText = (text: string) => ({ type: 'text', text })
+
+test('a skill body is found in the request and tied to the last result before it', () => {
+  // The body after the first prompt is one the engine keeps by itself, with the prompt.
+  const api: ApiMessage[] = [
+    { role: 'user', content: [apiText(LISTING), apiText('<command-name>/stop-slop</command-name>'), apiText(SKILL)] },
+    { role: 'assistant', content: [apiUse('s', 'Skill'), apiUse('r', 'Read')] },
+    { role: 'user', content: [apiResult('s', 'Launching skill: stop-slop'), apiResult('r', 'file a'), apiText(SKILL), apiText(LISTING)] },
+    { role: 'assistant', content: [apiText('done')] },
+  ]
+  const found = readRequest(api)
+  assert.deepEqual([...found.after], [['r', [SKILL]]])
+  assert.equal(found.left.blocks, 1, 'the tool listing next to it is counted, not carried')
+  assert.equal(found.left.chars, LISTING.length)
+})
+
+test('a background report and a message typed mid-turn are found; hook output is not', () => {
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'start' },
+    { role: 'assistant', content: [apiUse('a', 'Bash')] },
+    { role: 'user', content: [apiResult('a', 'ok'), apiText(REPORT), apiText(HOOK)] },
+    { role: 'assistant', content: [apiUse('b', 'Bash')] },
+    { role: 'user', content: [apiResult('b', 'ok'), apiText(MIDTURN)] },
+  ]
+  const found = readRequest(api)
+  assert.deepEqual([...found.after], [['a', [REPORT]], ['b', [MIDTURN]]])
+  assert.equal(found.left.blocks, 1)
+})
+
+test('injected text is handed back whole, once, right after the result it followed', () => {
+  const messages = [user('q'), call('s', 'Skill', { skill: 'stop-slop' }), call('r', 'Read', { file_path: 'a.ts' }), result('s', 'Launching skill: stop-slop'), result('r', big('a')), say('ok'), ...tail(6)]
+  const o = { ...opts }
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, o), new Map(), o, { after: new Map([['r', [SKILL]]]) })
+  assert.deepEqual(shape(out).slice(1, 6), ['call:s', 'result:s', 'call:r', 'result:r', 'assistant:ok'])
+  const holders = out.filter((m) => m.text.includes('# Stop Slop'))
+  assert.equal(holders.length, 1)
+  assert.equal(holders[0]!.text, SKILL, 'not a character changed')
+  assert.equal(holders[0]!.toolResults![0]!.tool_use_id, 'r')
+  assert.match(holders[0]!.toolResults![0]!.text, /not the whole output/, 'the result it rides with is still shortened')
+  assert.deepEqual([stats.injectedKept, stats.injectedChars], [1, SKILL.length])
+})
+
+test('injected text already in the rows, from an earlier prune, is not added twice', () => {
+  const kept: Message = { role: 'user', text: SKILL, toolUses: [], toolResults: [{ tool_use_id: 's', text: 'Launching skill: stop-slop', isError: false }], handle: 'res-s' }
+  const messages = [user('q'), call('s', 'Skill', { skill: 'stop-slop' }), kept, say('ok'), ...tail(6)]
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, opts), new Map(), opts, { after: new Map([['s', [SKILL]]]) })
+  assert.equal(out.filter((m) => m.text.includes('# Stop Slop')).length, 1)
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 's')!.text, SKILL)
+  assert.equal(stats.injectedKept, 0)
+})
+
+test('the request says which calls were made together', () => {
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: [apiText('reading both'), apiUse('a', 'Read'), apiUse('b', 'Read')] },
+    { role: 'user', content: [apiResult('a', 'A'), apiResult('b', 'B')] },
+    { role: 'assistant', content: [apiUse('c', 'Bash')] },
+    { role: 'user', content: [apiResult('c', 'C')] },
+  ]
+  assert.deepEqual([...readRequest(api).batchOf], [['a', 1], ['b', 1], ['c', 3]])
+})
+
+const batched: Options = { ...opts, calls: 'batch' }
+const together = { batchOf: new Map([['a', 1], ['b', 1], ['c', 1], ['d', 5]]) }
+
+test('calls made together go back as one message, and their results as one', () => {
+  // The shape the API documents for parallel calls. The rows arrive either as call, result,
+  // call, result or as all the calls and then all the results; both are the same batch.
+  const interleaved = [user('q'), call('a', 'Read', { file_path: 'a.ts' }), result('a', 'A'), call('b', 'Read', { file_path: 'b.ts' }), result('b', 'B'), call('c', 'Grep', { pattern: 'x' }), result('c', 'C'), call('d', 'Bash', { command: 'ls' }), result('d', 'D'), say('ok'), ...tail(6)]
+  const blocked = [user('q'), call('a', 'Read', { file_path: 'a.ts' }), call('b', 'Read', { file_path: 'b.ts' }), call('c', 'Grep', { pattern: 'x' }), result('a', 'A'), result('b', 'B'), result('c', 'C'), call('d', 'Bash', { command: 'ls' }), result('d', 'D'), say('ok'), ...tail(6)]
+  for (const messages of [interleaved, blocked]) {
+    const { messages: out } = applyPrune(messages, planPrune(messages, batched), new Map(), batched, together)
+    assert.deepEqual(shape(out).slice(0, 6), ['user:q', 'call:a+b+c', 'result:a+b+c', 'call:d', 'result:d', 'assistant:ok'])
+    assert.deepEqual(out[2]!.toolResults!.map((r) => r.text), ['A', 'B', 'C'])
+  }
+})
+
+test('without the request, or with the pair setting, every call keeps its own message', () => {
+  const messages = [user('q'), call('a', 'Read', { file_path: 'a.ts' }), result('a', 'A'), call('b', 'Read', { file_path: 'b.ts' }), result('b', 'B'), say('ok'), ...tail(6)]
+  const paired = ['call:a', 'result:a', 'call:b', 'result:b']
+  assert.deepEqual(shape(applyPrune(messages, planPrune(messages, batched), new Map(), batched).messages).slice(1, 5), paired)
+  const single: Options = { ...opts, calls: 'pair' }
+  assert.deepEqual(shape(applyPrune(messages, planPrune(messages, single), new Map(), single, together).messages).slice(1, 5), paired)
+})
+
+test('text between two calls of a batch keeps them apart, so nothing is reordered', () => {
+  const spoken: Message = { role: 'assistant', text: 'and now b', toolUses: [{ tool_use_id: 'b', tool: 'Read', input: { file_path: 'b.ts' } }], handle: 'call-b' }
+  const messages = [user('q'), call('a', 'Read', { file_path: 'a.ts' }), result('a', 'A'), spoken, result('b', 'B'), say('ok'), ...tail(6)]
+  const { messages: out } = applyPrune(messages, planPrune(messages, batched), new Map(), batched, together)
+  assert.deepEqual(shape(out).slice(1, 5), ['call:a', 'result:a', 'call:b', 'result:b'])
+  assert.equal(out[3]!.text, 'and now b')
+})
+
+test('injected text stays after all the results of its batch', () => {
+  const messages = [user('q'), call('a', 'Skill', { skill: 'stop-slop' }), call('b', 'Read', { file_path: 'b.ts' }), result('a', 'Launching skill: stop-slop'), result('b', 'B'), say('ok'), ...tail(6)]
+  const { messages: out } = applyPrune(messages, planPrune(messages, batched), new Map(), batched, { ...together, after: new Map([['b', [SKILL]]]) })
+  assert.deepEqual(shape(out).slice(1, 3), ['call:a+b', 'result:a+b'])
+  assert.equal(out[2]!.text, SKILL)
+})
+
+test('a reply in the newest messages is rebuilt too: only prompts keep their handle', () => {
+  // A kept reply keeps the id of the response it came from. When the session is resumed, the
+  // engine gathers every stored block with that id, the ones from before the compaction too:
+  // the reply's text goes out twice and its thinking comes back.
+  const messages = [user('old'), say('old answer'), user('new'), thinking(1), say('new answer')]
+  const o = { ...opts, keepNewestMessages: 3 }
+  const plan = planPrune(messages, o)
+  assert.equal(plan.tail, 2)
+  const { messages: out } = applyPrune(messages, plan, new Map(), o)
+  assert.deepEqual(shape(out), ['user:old', 'assistant:old answer', 'user:new', 'assistant:new answer'])
+  assert.deepEqual(out.map((m) => m.handle), ['h-old', undefined, 'h-new', undefined])
+})
