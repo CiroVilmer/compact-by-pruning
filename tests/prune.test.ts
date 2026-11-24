@@ -396,3 +396,56 @@ test('a reply in the newest messages is rebuilt too: only prompts keep their han
   assert.deepEqual(shape(out), ['user:old', 'assistant:old answer', 'user:new', 'assistant:new answer'])
   assert.deepEqual(out.map((m) => m.handle), ['h-old', undefined, 'h-new', undefined])
 })
+
+// A notice that arrives while a tool is running is not a block of its own: the request appends
+// it to that tool's result, after the tool's own output. The rows hold the output alone.
+const NOTICE = REPORT
+const OTHER = '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>a2</task-id>\n<result>The second agent found nothing.</result>\n</task-notification>\n</system-reminder>'
+
+test('a notice appended to a tool result is found, and one typed mid-turn too', () => {
+  const rows = [user('q'), call('a', 'Bash', { command: 'sleep 9' }), result('a', 'waited'), call('b', 'Read', { file_path: 'notes.md' }), result('b', 'It mentions <system-reminder> in passing.')]
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [apiUse('a', 'Bash')] },
+    { role: 'user', content: [apiResult('a', `waited\n\n${NOTICE}\n\n${LISTING}\n\n${OTHER}`)] },
+    { role: 'assistant', content: [apiUse('b', 'Read')] },
+    { role: 'user', content: [apiResult('b', `It mentions <system-reminder> in passing.\n\n${MIDTURN}`)] },
+  ]
+  const found = readRequest(api, rows)
+  assert.deepEqual([...found.inside], [['a', [NOTICE, OTHER]], ['b', [MIDTURN]]])
+  assert.equal(found.left.blocks, 1, 'the listing between them is counted, not carried')
+  assert.equal(found.after.size, 0)
+})
+
+test('what was appended to a result goes back appended to it, whole', () => {
+  const messages = [user('q'), call('a', 'Bash', { command: 'sleep 9' }), result('a', 'waited'), say('ok'), ...tail(6)]
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, opts), new Map(), opts, { inside: new Map([['a', [NOTICE, OTHER]]]) })
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 'a')!.toolResults![0]!.text, `waited\n\n${NOTICE}\n\n${OTHER}`, 'exactly what the request held')
+  assert.deepEqual([stats.injectedKept, stats.injectedChars], [2, NOTICE.length + OTHER.length])
+})
+
+test('a shortened result keeps the notice that was appended to it', () => {
+  const messages = [user('q'), call('a', 'Bash', { command: 'npm test' }), result('a', big('test')), say('ok'), ...tail(6)]
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, opts), new Map([['a', '/d/a.txt']]), opts, { inside: new Map([['a', [NOTICE]]]) })
+  const text = out.find((m) => m.toolResults?.[0]?.tool_use_id === 'a')!.toolResults![0]!.text
+  assert.equal(stats.resultsShortened, 1)
+  assert.match(text, /not the whole output/)
+  assert.ok(text.endsWith(`\n\n${NOTICE}`), 'the notice follows the note, whole')
+})
+
+test('on a later prune a notice already in a result is neither cut nor added again', () => {
+  // After the first prune the rows hold the notice inside the result text. The result is old and
+  // large now, but only the tool's own output may be shortened.
+  const carried = `${big('test')}\n\n${NOTICE}`
+  const messages = [user('q'), call('a', 'Bash', { command: 'npm test' }), result('a', carried), say('ok'), ...tail(6)]
+  const plan = planPrune(messages, opts)
+  assert.equal(plan.truncations.get('a')!.text, big('test'), 'what is saved and sized is the output alone')
+  const { messages: out, stats } = applyPrune(messages, plan, new Map([['a', '/d/a.txt']]), opts, { inside: new Map([['a', [NOTICE]]]) })
+  const text = out.find((m) => m.toolResults?.[0]?.tool_use_id === 'a')!.toolResults![0]!.text
+  assert.ok(text.endsWith(`\n\n${NOTICE}`))
+  assert.equal(text.split('<task-id>a1</task-id>').length - 1, 1, 'once')
+  assert.match(text, /not the whole output/)
+  assert.equal(stats.injectedKept, 0, 'nothing new was carried')
+  const small = [user('q'), call('s', 'Bash', { command: 'ls' }), result('s', `two files\n\n${NOTICE}`), say('ok'), ...tail(6)]
+  assert.equal(planPrune(small, opts).truncations.size, 0, 'a short output is not shortened because a long notice rides on it')
+})

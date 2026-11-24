@@ -27,6 +27,8 @@ const skills = all.filter((b) => b.type === 'text' && /^Base directory for this 
 // it: the result of a Skill call, or the prompt of a slash command.
 const launched = (at) => all.some((b) => (b.at === at || b.at === at - 1) && ((b.type === 'tool_result' && /^Launching skill:/.test(textOf(b))) || (b.type === 'text' && b.text.includes('<command-name>/'))))
 const placeholders = results.filter((r) => textOf(r).includes(MISSING)).length
+// A notice from a background task: appended to a tool result, or a block of its own.
+const notices = all.reduce((n, b) => n + ((b.type === 'tool_result' ? textOf(b) : b.type === 'text' ? b.text : '').split('<task-notification>\n<task-id>').length - 1), 0)
 // The same text twice in one assistant message: a kept reply gathered with its stored original.
 const repeated = api.filter((m) => { const texts = blocksOf(m).filter((b) => b.type === 'text').map((b) => b.text); return m.role === 'assistant' && new Set(texts).size < texts.length }).length
 const chars = (list, of) => list.reduce((n, b) => n + of(b).length, 0)
@@ -42,6 +44,7 @@ console.log(JSON.stringify({
   messagesWithSeveralCalls: perMessage.filter((n) => n > 1).length,
   skillBodies: skills.length,
   skillBodiesInPlace: skills.filter((s) => s.role === 'user' && launched(s.at)).length,
+  backgroundNotices: notices,
   shortened: results.filter((r) => textOf(r).includes('[compact-by-pruning:')).length,
   images: results.reduce((n, r) => n + inside(r).filter((x) => x.type === 'image').length, 0),
   toolReferences: results.reduce((n, r) => n + inside(r).filter((x) => x.type === 'tool_reference').length, 0),

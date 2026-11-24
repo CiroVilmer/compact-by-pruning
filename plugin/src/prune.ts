@@ -127,6 +127,8 @@ export type ApiMessage = { role: string; content: unknown }
 export type Request = {
   /** tool_use_id to the injected text that followed that call's result, in order. */
   after: Map<string, string[]>
+  /** tool_use_id to the injected text the request holds inside that call's result, in order. */
+  inside: Map<string, string[]>
   /** Injected text next to tool results that is not kept: listings, reminders, hook output. */
   left: { blocks: number; chars: number }
   /** tool_use_id to the position of the assistant message that made the call. */
@@ -147,15 +149,37 @@ const INJECTED_KEPT: readonly RegExp[] = [
   /^<system-reminder>\s*The user sent a new message while you were working:/,
 ]
 
+const isKept = (text: string): boolean => INJECTED_KEPT.some((opening) => opening.test(text))
+/** Where one injected block ends and the next begins inside a tool result. */
+const INJECTED_BREAK = /\n\n(?=<system-reminder>\n)/
+
+/**
+ * Splits a tool result into the tool's own output and what was appended to it: a notice that
+ * arrives while a tool runs is not a block of its own, the request puts it at the end of that
+ * tool's result. After a prune the rows hold both, so this is also how a later prune tells them
+ * apart: `own` ends where the first block worth keeping begins.
+ */
+export function splitInjected(text: string): { own: string; tail: string[] } {
+  const parts = text.split(INJECTED_BREAK)
+  const first = parts.findIndex((part, k) => k > 0 && isKept(part))
+  return first === -1 ? { own: text, tail: [] } : { own: parts.slice(0, first).join('\n\n'), tail: parts.slice(first) }
+}
+
 /**
  * Reads from the request what the rows handed to the hook do not say: the text the engine
- * injected next to tool results, and which calls were made in the same response. A compaction
- * answered by a hook does not put injected text back, so the pruner has to.
+ * injected next to tool results and inside them, and which calls were made in the same
+ * response. A compaction answered by a hook does not put injected text back, so the pruner has
+ * to.
+ * @param rows the rows handed to the hook: a result's text there is the tool's output alone,
+ *   which is how the part the request appended to it is told from the output.
  */
-export function readRequest(api: readonly ApiMessage[]): Request {
+export function readRequest(api: readonly ApiMessage[], rows: readonly Message[] = []): Request {
   const after = new Map<string, string[]>()
+  const inside = new Map<string, string[]>()
   const left = { blocks: 0, chars: 0 }
   const batchOf = new Map<string, number>()
+  const own = new Map<string, string>()
+  for (const m of rows) for (const r of m.toolResults ?? []) if (!own.has(r.tool_use_id)) own.set(r.tool_use_id, r.text)
   api.forEach((m, position) => {
     if (m.role !== 'assistant' || !Array.isArray(m.content)) return
     for (const b of m.content as { type?: unknown; id?: unknown }[]) if (b?.type === 'tool_use' && typeof b.id === 'string') batchOf.set(b.id, position)
@@ -164,18 +188,31 @@ export function readRequest(api: readonly ApiMessage[]): Request {
     if (m.role !== 'user' || !Array.isArray(m.content)) continue
     // Only text after a tool result: what follows a prompt the engine keeps by itself.
     let anchor: string | undefined
-    for (const b of m.content as { type?: unknown; text?: unknown; tool_use_id?: unknown }[]) {
-      if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') anchor = b.tool_use_id
+    for (const b of m.content as { type?: unknown; text?: unknown; tool_use_id?: unknown; content?: unknown }[]) {
+      if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+        anchor = b.tool_use_id
+        // What the request holds past the tool's own output was appended by the engine.
+        const sent = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? (b.content as { text?: unknown }[]).map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n') : ''
+        const output = own.get(anchor)
+        const appended = output !== undefined && sent.startsWith(output) ? sent.slice(output.length).split(INJECTED_BREAK) : splitInjected(sent).tail
+        for (const part of appended) {
+          if (isKept(part)) inside.set(anchor, [...(inside.get(anchor) ?? []), part])
+          else if (part.trim()) {
+            left.blocks++
+            left.chars += part.length
+          }
+        }
+      }
       if (b?.type !== 'text' || typeof b.text !== 'string' || anchor === undefined) continue
       const text = b.text
-      if (INJECTED_KEPT.some((opening) => opening.test(text))) after.set(anchor, [...(after.get(anchor) ?? []), text])
+      if (isKept(text)) after.set(anchor, [...(after.get(anchor) ?? []), text])
       else {
         left.blocks++
         left.chars += text.length
       }
     }
   }
-  return { after, left, batchOf }
+  return { after, inside, left, batchOf }
 }
 
 /** Decides where the tail starts and which tool results to shorten. Nothing is changed yet. */
@@ -215,7 +252,8 @@ export function planPrune(messages: readonly Message[], options: Options = DEFAU
       calls.push({ index, use })
     }
   })
-  const outputOf = (use: ToolUse): string => results.get(use.tool_use_id)?.result.text ?? use.text ?? ''
+  // The output alone: a notice carried inside a result by an earlier prune is not the tool's.
+  const outputOf = (use: ToolUse): string => splitInjected(results.get(use.tool_use_id)?.result.text ?? use.text ?? '').own
 
   const recent = new Set<string>()
   let protectedChars = 0
@@ -266,7 +304,7 @@ export function applyPrune(
   plan: Plan,
   saved: ReadonlyMap<string, string>,
   options: Options = DEFAULTS,
-  request: { after?: ReadonlyMap<string, readonly string[]>; batchOf?: ReadonlyMap<string, number> } = {},
+  request: { after?: ReadonlyMap<string, readonly string[]>; inside?: ReadonlyMap<string, readonly string[]>; batchOf?: ReadonlyMap<string, number> } = {},
 ): { messages: Message[]; stats: Stats } {
   const stats: Stats = {
     messagesBefore: messages.length,
@@ -335,7 +373,16 @@ export function applyPrune(
         stats.injectedKept++
         stats.injectedChars += extra.length
       }
-      let text = replacement.get(r.tool_use_id) ?? r.text
+      // What an earlier prune carried inside this result, then what the request holds there now.
+      const { own, tail } = splitInjected(r.text)
+      const appended = [...tail]
+      for (const extra of request.inside?.get(r.tool_use_id) ?? []) {
+        if (tail.includes(extra)) continue
+        appended.push(extra)
+        stats.injectedKept++
+        stats.injectedChars += extra.length
+      }
+      let text = replacement.get(r.tool_use_id) ?? own
       const loaded = loadedTools(r, uses.get(r.tool_use_id))
       if (loaded) {
         text = toolSearchNote(loaded)
@@ -347,7 +394,8 @@ export function applyPrune(
         stats.imagesRemoved++
         if (index >= plan.tail) stats.imagesRemovedInTail++
       }
-      return { tool_use_id: r.tool_use_id, text, isError: r.isError }
+      // Appended the way the request had it: after the output, a blank line before each.
+      return { tool_use_id: r.tool_use_id, text: [text, ...appended].join('\n\n'), isError: r.isError }
     })
     return { texts, toolResults }
   }

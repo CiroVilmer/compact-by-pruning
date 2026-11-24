@@ -62,7 +62,7 @@ export const register: Register = (on) => {
     let request: Request | undefined
     try {
       const api = await $.session.messages({ as: 'api', ...(e.agentId ? { agentId: e.agentId } : {}) })
-      request = Array.isArray(api) ? readRequest(api as unknown as ApiMessage[]) : undefined
+      request = Array.isArray(api) ? readRequest(api as unknown as ApiMessage[], messages) : undefined
     } catch {
       request = undefined
     }
