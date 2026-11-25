@@ -1,0 +1,57 @@
+# Changelog
+
+What changed in the plugin, newest first. The reasons and the measurements behind each change
+are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
+
+## 0.3.0 — 2026-11-25
+
+Prompted by the third real prune, on a session that ran 38 subagents: it freed 28% where the
+first two had freed 43% and 46%, because most of what was left was not tool output.
+
+- **Old notices from background tasks are shortened.** A notice that arrives as a user row,
+  is over 1,500 characters and sits before the newest 30 messages becomes a note: whose words
+  it held, the task's summary, the first 300 characters of its report and where the full text
+  is saved.
+- **Old briefs to subagents are shortened.** The `prompt` passed to the Agent or Task tool,
+  under the same conditions, keeps its first 300 characters plus a note. Nothing else of the
+  call changes, and no other tool input is touched.
+- **The 10% floor counts thinking.** The estimate sized only the results it shortened and came
+  within a point of refusing a prune that freed 28%. It now adds the thinking that is dropped,
+  sized from the signatures of the thinking blocks, and what is cut from notices and briefs.
+- **Notices the engine appends inside a tool result are carried across.** A notice that arrives
+  while a tool runs is not a block of its own: it sits at the end of that tool's result. The
+  second real prune lost three of four subagent reports this way. A message typed while the
+  agent works travels the same way.
+- New setting for tests: `COMPACT_BY_PRUNING_MIN_CHARS`.
+- A running session keeps the plugin code it loaded when it started: start a new session after
+  seating a new version.
+
+Not changed, on purpose: Write bodies stay whole. On real sessions the agent went back to one
+in three of them, mostly to rewrite the file from what it had written.
+
+## 0.2.0 — 2026-11-24
+
+Prompted by the first real prune, which freed 43% and lost four kinds of content nobody had
+decided to lose. Published under the name `compact-by-pruning`; until then the plugin was
+`context-pruner` and its settings began with `CONTEXT_PRUNER_`.
+
+- **Every result goes out right after its call**, and the calls of one response go back as one
+  message. Left in the order the engine hands them, a batch of parallel calls lost every result
+  but the last to `[Tool result missing due to internal error]`.
+- **Injected text is carried across**: the body of every loaded skill, reports from background
+  tasks, and what the user typed mid-turn. The hook is never handed any of it, so it is read
+  from the request. If the request cannot be read, a prune asked for by hand refuses.
+- **No thinking is handed back, in the newest messages either**, and no assistant row keeps its
+  handle. A kept thinking block fails the API's prefix check once older messages are rebuilt,
+  and a kept reply is sent twice when the session is resumed.
+- **A ToolSearch result is no longer called an image.** Its note names the tools and says to
+  search again.
+- **The toast says what happened**: what went, what has to be done again, what was carried.
+- Removed: the setting that kept thinking in the tail, and the experiment that asked a hosted
+  model what to delete, which ranked no better than recency.
+
+## 0.1.0 — 2026-11-19
+
+The first version, never published. It answered a compaction with the same conversation: old
+thinking dropped, old large tool results cut to a 300-character head plus a note, their full
+text saved to disk first. Off unless its switch was set in the session's environment.

@@ -34,6 +34,7 @@ compaction (`session.compact`), which is a young API: a new Claude Code version 
 - Why it works the way it does, with every measurement and every failed attempt:
   [docs/design.md](docs/design.md)
 - What it reads, writes and sends: [SECURITY.md](SECURITY.md)
+- What each version changed: [CHANGELOG.md](CHANGELOG.md)
 
 ## How it behaves
 
