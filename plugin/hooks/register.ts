@@ -15,7 +15,7 @@ import type { ApiMessage, Message, Request } from '../src/prune.js'
 const MIN_REDUCTION = 0.1
 /** Characters per token of tool output: 2.2 in the bench, 2.23 to 2.33 on the real prunes. */
 const CHARS_PER_TOKEN = 2.2
-/** Characters per token of notices and briefs, which are prose: 2.5 to 2.8 on the real prunes. */
+/** Characters per token of notices, briefs, messages and documents, which are prose: 2.5 to 2.8 on the real prunes. */
 const TEXT_CHARS_PER_TOKEN = 2.5
 /**
  * Characters of a thinking block's signature per token it costs in context: 4.35, 4.45 and 4.53
@@ -59,6 +59,12 @@ export const register: Register = (on) => {
       protectToolOutputChars: await number(() => $.env.get('COMPACT_BY_PRUNING_PROTECT_CHARS'), DEFAULTS.protectToolOutputChars),
       minDropChars: await number(() => $.env.get('COMPACT_BY_PRUNING_MIN_CHARS'), DEFAULTS.minDropChars),
       calls: (await word(() => $.env.get('COMPACT_BY_PRUNING_CALLS'))) === 'pair' ? ('pair' as const) : DEFAULTS.calls,
+      // File bodies stay whole unless the session asks: `prose`, or `prose-small` for small documents only.
+      writeBodies: await (async () => {
+        const asked = await word(() => $.env.get('COMPACT_BY_PRUNING_WRITE_BODIES'))
+        return asked === 'prose' || asked === 'prose-small' ? asked : DEFAULTS.writeBodies
+      })(),
+      keepNewestBodyMessages: await number(() => $.env.get('COMPACT_BY_PRUNING_KEEP_BODY_MESSAGES'), DEFAULTS.keepNewestBodyMessages),
     }
     const floor = await number(() => $.env.get('COMPACT_BY_PRUNING_MIN_REDUCTION'), MIN_REDUCTION)
     const imageLossAllowed = (await word(() => $.env.get('COMPACT_BY_PRUNING_ALLOW_IMAGE_LOSS'))) === 'on'
@@ -93,6 +99,8 @@ export const register: Register = (on) => {
         ...[...plan.truncations.values()].map((t) => ({ key: t.tool_use_id, text: t.text })),
         ...plan.notices.values(),
         ...plan.briefs.values(),
+        ...plan.messages.values(),
+        ...plan.bodies.values(),
       ]
       for (let i = 0; i < todo.length; i += SAVE_BATCH) {
         await Promise.all(todo.slice(i, i + SAVE_BATCH).map(async (t) => {
@@ -118,7 +126,12 @@ export const register: Register = (on) => {
     const thinking = Math.round((request?.thinkingChars ?? 0) / SIGNATURE_CHARS_PER_TOKEN)
     const freed = Math.round(s.charsRemoved / CHARS_PER_TOKEN + s.textCharsRemoved / TEXT_CHARS_PER_TOKEN) + thinking
     const share = before ? freed / before : undefined
-    const also = [s.noticesShortened ? `${s.noticesShortened} background notices` : '', s.briefsShortened ? `${s.briefsShortened} briefs to subagents` : ''].filter(Boolean)
+    const toSubagents = s.briefsShortened + s.messagesShortened
+    const also = [
+      s.noticesShortened ? `${s.noticesShortened} background notices` : '',
+      toSubagents ? `${toSubagents} briefs and messages to subagents` : '',
+      s.bodiesShortened ? `${s.bodiesShortened} bodies of written documents` : '',
+    ].filter(Boolean)
     // Only what is true of this prune: what went, what has to be done again, what was kept.
     const summary = [
       `about ${freed.toLocaleString('en')} tokens freed`,
