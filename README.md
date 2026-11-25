@@ -28,8 +28,8 @@ to end on scratch sessions (`e2e/run.sh`). It has run on three real long session
 43%, 46% and 28% of the context. All three are measured in [docs/evaluations/](docs/evaluations/),
 faults included. The third, an orchestrating session, is why notices and briefs are shortened:
 its second prune, the first with those cuts, freed 32%. Shortening messages to subagents and,
-on request, the bodies of prose files is newer: it passes the unit tests and the check over real
-transcripts, and has not yet run on a real session.
+on request, the bodies of prose files is newer: it passes the unit tests, the check over real
+transcripts and the end-to-end test, and has not yet run on a real session.
 
 Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
 compaction (`session.compact`), which is a young API: a new Claude Code version can break it.

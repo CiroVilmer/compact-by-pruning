@@ -882,11 +882,19 @@ Outside evidence, sources opened:
   invariants hold, now including that no tool input changes but a planned brief, message or
   file body, and that only prose bodies are planned. 39 messages and 87 bodies shortened in
   all; the median freed goes from 39.4% to 41.9% with bodies on.
+- Seated and run end to end on 2026-11-25, on a scratch session of about 115,000 tokens that
+  also writes a plan of 2,601 characters to a prose file. In the fork that asks for file bodies
+  the Write call goes out with 732 characters, the path untouched, and the saved copy holds the
+  2,601. Asked afterwards for step 17 of the plan, the model read the file and answered with
+  the sentence the file holds. In the other forks the body is whole. Every pruned fork: nothing
+  from before the compaction sent, no result sent as missing, no reply twice, both skill bodies
+  there; the fork with images in its newest messages refused.
 
 ### Open
 
-- Not seated, not run end to end, not run on a real session. `e2e/run.sh` now writes a plan to
-  a prose file, cuts its body in one fork and asks for a sentence of it.
+- Not run on a real session. The end-to-end run has no message to a running subagent, and no
+  notice arriving inside an image result or a subagent's launch: those two are covered by the
+  unit tests alone, the second against the shape a real request showed.
 - The 10 to 16% for prose is a lower bound: the measure sees lines reused word for word, and a
   plan being carried out is used without being copied. `bench/evaluate-prune.mjs` counts the
   files whose body was cut and that were read again afterwards; that count decides whether the
