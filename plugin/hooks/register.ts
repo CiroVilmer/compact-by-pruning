@@ -10,12 +10,19 @@ import type { ApiMessage, Message, Request } from '../src/prune.js'
 /**
  * Below this estimated share of the context, a prune is not worth it: every prune rewrites the
  * prompt cache and costs the model all the thinking it had kept, so it should be rare and large.
- * The estimate counts shortened results only. The hook cannot size thinking, which adds ten to
- * thirteen points on real sessions (bench/plugin-check.mjs, docs/evaluations).
+ * The estimate counts what is shortened and the thinking that is dropped. Images are not sized.
  */
 const MIN_REDUCTION = 0.1
-/** Characters per token of tool output: 2.2 in the bench, 2.23 measured on the first real prune. */
+/** Characters per token of tool output: 2.2 in the bench, 2.23 to 2.33 on the real prunes. */
 const CHARS_PER_TOKEN = 2.2
+/** Characters per token of notices and briefs, which are prose: 2.5 to 2.8 on the real prunes. */
+const TEXT_CHARS_PER_TOKEN = 2.5
+/**
+ * Characters of a thinking block's signature per token it costs in context: 4.35, 4.45 and 4.53
+ * on the three real sessions measured. Thinking was 13 to 16% of their context, and an estimate
+ * without it once came within a point of refusing a prune that freed 28%.
+ */
+const SIGNATURE_CHARS_PER_TOKEN = 4.45
 const SAVE_BATCH = 16
 
 export const register: Register = (on) => {
@@ -50,6 +57,7 @@ export const register: Register = (on) => {
       ...DEFAULTS,
       keepNewestMessages: await number(() => $.env.get('COMPACT_BY_PRUNING_KEEP_MESSAGES'), DEFAULTS.keepNewestMessages),
       protectToolOutputChars: await number(() => $.env.get('COMPACT_BY_PRUNING_PROTECT_CHARS'), DEFAULTS.protectToolOutputChars),
+      minDropChars: await number(() => $.env.get('COMPACT_BY_PRUNING_MIN_CHARS'), DEFAULTS.minDropChars),
       calls: (await word(() => $.env.get('COMPACT_BY_PRUNING_CALLS'))) === 'pair' ? ('pair' as const) : DEFAULTS.calls,
     }
     const floor = await number(() => $.env.get('COMPACT_BY_PRUNING_MIN_REDUCTION'), MIN_REDUCTION)
@@ -71,7 +79,7 @@ export const register: Register = (on) => {
     }
     const plan = planPrune(messages, options)
 
-    // Full outputs go to disk first; a result that could not be saved is not shortened.
+    // Full texts go to disk first; what could not be saved is not shortened.
     const saved = new Map<string, string>()
     let folder: string | undefined
     try {
@@ -81,13 +89,17 @@ export const register: Register = (on) => {
       folder = undefined
     }
     if (folder) {
-      const todo = [...plan.truncations.values()]
+      const todo = [
+        ...[...plan.truncations.values()].map((t) => ({ key: t.tool_use_id, text: t.text })),
+        ...plan.notices.values(),
+        ...plan.briefs.values(),
+      ]
       for (let i = 0; i < todo.length; i += SAVE_BATCH) {
         await Promise.all(todo.slice(i, i + SAVE_BATCH).map(async (t) => {
-          const path = `${folder}/${t.tool_use_id}.txt`
+          const path = `${folder}/${t.key}.txt`
           try {
             await $.fs.write(path, t.text)
-            saved.set(t.tool_use_id, path)
+            saved.set(t.key, path)
           } catch {
             // Left unsaved: applyPrune keeps it whole unless it is a file on disk.
           }
@@ -103,17 +115,20 @@ export const register: Register = (on) => {
     } catch {
       before = undefined
     }
-    const freed = Math.round(s.charsRemoved / CHARS_PER_TOKEN)
+    const thinking = Math.round((request?.thinkingChars ?? 0) / SIGNATURE_CHARS_PER_TOKEN)
+    const freed = Math.round(s.charsRemoved / CHARS_PER_TOKEN + s.textCharsRemoved / TEXT_CHARS_PER_TOKEN) + thinking
     const share = before ? freed / before : undefined
+    const also = [s.noticesShortened ? `${s.noticesShortened} background notices` : '', s.briefsShortened ? `${s.briefsShortened} briefs to subagents` : ''].filter(Boolean)
     // Only what is true of this prune: what went, what has to be done again, what was kept.
     const summary = [
-      `${s.resultsShortened} tool results shortened (~${freed.toLocaleString('en')} tokens)`,
+      `about ${freed.toLocaleString('en')} tokens freed`,
+      `${[`${s.resultsShortened} tool results`, ...also].join(', ')} shortened`,
       `thinking dropped from ${s.thinkingRowsDropped} steps`,
       s.imagesRemoved ? `${s.imagesRemoved} images removed` : '',
       s.toolSearchesCleared ? `${s.toolSearchesCleared} tool searches to run again` : '',
       !request ? 'loaded skills and background reports lost' : s.injectedKept ? `${s.injectedKept} skills and reports kept` : '',
     ].filter(Boolean).join(', ') + '. Prompts and replies untouched.'
-    $.ui.log(`compact-by-pruning: ${JSON.stringify({ trigger: e.trigger, agentId: e.agentId ?? null, tail: plan.tail, before: before ?? null, freed, request: request ? { injectedLeft: request.left, calls: request.batchOf.size } : null, ...s })}`, { to: 'debug' })
+    $.ui.log(`compact-by-pruning: ${JSON.stringify({ trigger: e.trigger, agentId: e.agentId ?? null, tail: plan.tail, before: before ?? null, freed, thinking, request: request ? { injectedLeft: request.left, calls: request.batchOf.size } : null, ...s })}`, { to: 'debug' })
 
     // A rebuilt tool result is text only, and every tool result has to be rebuilt. Images in the
     // newest messages are the ones still in use, so a prune someone asked for stops instead.

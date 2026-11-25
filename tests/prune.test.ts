@@ -449,3 +449,98 @@ test('on a later prune a notice already in a result is neither cut nor added aga
   const small = [user('q'), call('s', 'Bash', { command: 'ls' }), result('s', `two files\n\n${NOTICE}`), say('ok'), ...tail(6)]
   assert.equal(planPrune(small, opts).truncations.size, 0, 'a short output is not shortened because a long notice rides on it')
 })
+
+// A background task or a subagent that finishes between turns reports back as a user row. The
+// words are the task's, not the user's.
+const noticeText = (id: string, report: string) => `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_${id}</tool-use-id>\n<status>completed</status>\n<summary>Agent "Survey the parser" finished</summary>\n<result>${report}</result>\n</task-notification>`
+const notice = (id: string, report: string): Message => ({ role: 'user', text: noticeText(id, report), toolUses: [], handle: `notice-${id}` })
+const REPORT_BODY = big('finding')
+
+test('an old, large notice from a background task is planned for shortening; a prompt never is', () => {
+  const typed: Message = { role: 'user', text: `Please read this log.\n${big('log')}`, toolUses: [], handle: 'typed' }
+  const quoting: Message = { role: 'user', text: `Why did I get <task-notification> twice?\n${big('q')}`, toolUses: [], handle: 'quoting' }
+  const messages = [user('q'), notice('a1', REPORT_BODY), say('noted'), typed, say('read'), quoting, say('once'), notice('small', 'done'), say('ok'), ...tail(6), notice('new', REPORT_BODY), say('just in')]
+  const plan = planPrune(messages, { ...opts, keepNewestMessages: 4 })
+  assert.deepEqual([...plan.notices.keys()], [1], 'not the small one, not the one in the newest messages, not what the user typed')
+  assert.equal(plan.notices.get(1)!.text, noticeText('a1', REPORT_BODY))
+})
+
+test('a shortened notice says whose words it held, how it began and where the rest is', () => {
+  const messages = [user('q'), notice('a1', REPORT_BODY), say('noted'), ...tail(6)]
+  const plan = planPrune(messages, opts)
+  const { messages: out, stats } = applyPrune(messages, plan, new Map([[plan.notices.get(1)!.key, '/d/notice.txt']]), opts)
+  const row = out[1]!
+  assert.equal(row.role, 'user')
+  assert.equal(row.handle, undefined)
+  assert.match(row.text, /^\[compact-by-pruning: /)
+  assert.match(row.text, /not a message from the user/)
+  assert.match(row.text, /Agent "Survey the parser" finished/)
+  assert.ok(row.text.includes(REPORT_BODY.slice(0, 300)), 'the start of the report stays')
+  assert.ok(!row.text.includes(REPORT_BODY.slice(0, 400)))
+  assert.match(row.text, /saved at \/d\/notice\.txt/)
+  assert.ok(row.text.length < 900)
+  assert.deepEqual([stats.noticesShortened, stats.textCharsRemoved], [1, noticeText('a1', REPORT_BODY).length - row.text.length])
+})
+
+test('a notice that could not be saved is handed back as it was', () => {
+  const messages = [user('q'), notice('a1', REPORT_BODY), say('noted'), ...tail(6)]
+  const { messages: out, stats } = applyPrune(messages, planPrune(messages, opts), new Map(), opts)
+  assert.equal(out[1], messages[1])
+  assert.equal(stats.noticesShortened, 0)
+})
+
+test('an old, long brief to a subagent is shortened in the call; nothing else the assistant passed to a tool is', () => {
+  const BRIEF = big('brief')
+  const SCRIPT = big('script')
+  const BODY = big('body')
+  const agent: Message = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'ag', tool: 'Agent', input: { description: 'Survey the parser', prompt: BRIEF, subagent_type: 'general-purpose' } }], handle: 'call-ag' }
+  const messages = [user('q'), agent, result('ag', big('report')), call('sh', 'Bash', { command: SCRIPT }), result('sh', 'ok'), call('wr', 'Write', { file_path: 'a.ts', content: BODY }), result('wr', 'written'), say('ok'), ...tail(6)]
+  const plan = planPrune(messages, opts)
+  assert.deepEqual([...plan.briefs.keys()], ['ag'])
+  const { messages: out, stats } = applyPrune(messages, plan, new Map([[plan.briefs.get('ag')!.key, '/d/ag.brief.txt']]), opts)
+  const input = (id: string) => out.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === id)!.input
+  const prompt = input('ag').prompt as string
+  assert.ok(prompt.startsWith(BRIEF.slice(0, 300)))
+  assert.match(prompt, /characters of this brief were removed/)
+  assert.match(prompt, /saved at \/d\/ag\.brief\.txt/)
+  assert.ok(prompt.length < 700)
+  assert.deepEqual([input('ag').description, input('ag').subagent_type], ['Survey the parser', 'general-purpose'], 'the rest of the call is untouched')
+  assert.equal(input('sh').command, SCRIPT)
+  assert.equal(input('wr').content, BODY)
+  assert.equal(out.find((m) => m.toolResults?.[0]?.tool_use_id === 'ag')!.toolResults![0]!.text, big('report'), 'the subagent result still stays whole')
+  assert.equal(stats.briefsShortened, 1)
+  const unsaved = applyPrune(messages, plan, new Map(), opts)
+  assert.equal(unsaved.messages.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === 'ag')!.input.prompt, BRIEF)
+  assert.equal(unsaved.stats.briefsShortened, 0)
+})
+
+test('a brief or a notice already shortened is left alone by a later prune', () => {
+  const messages = [user('q'), notice('a1', REPORT_BODY), say('noted'), { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'ag', tool: 'Agent', input: { prompt: big('brief') } }], handle: 'call-ag' } as Message, result('ag', 'done'), say('ok'), ...tail(6)]
+  const first = planPrune(messages, opts)
+  const once = applyPrune(messages, first, new Map([[first.notices.get(1)!.key, '/d/n.txt'], [first.briefs.get('ag')!.key, '/d/b.txt']]), opts).messages.map((m, k) => ({ ...m, handle: m.handle ?? `again-${k}` }))
+  const second = planPrune(once, { ...opts, minDropChars: 100 })
+  assert.deepEqual([second.notices.size, second.briefs.size], [0, 0])
+})
+
+test('the request says how much thinking the conversation holds', () => {
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'x'.repeat(900) }, apiText('answer')] },
+    { role: 'user', content: 'again' },
+    { role: 'assistant', content: [{ type: 'redacted_thinking', data: 'y'.repeat(100) }, apiUse('a', 'Bash')] },
+  ]
+  assert.equal(readRequest(api).thinkingChars, 1000)
+})
+
+test('a notice with a long summary and no report is still shortened', () => {
+  // A background command reports with its whole command line as the summary and nothing else.
+  const command = `node - <<'EOF'\n${big('script')}\nEOF`
+  const text = `<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "${command}" completed (exit code 0)</summary>\n</task-notification>`
+  const messages = [user('q'), { role: 'user', text, toolUses: [], handle: 'n' } as Message, say('ok'), ...tail(6)]
+  const plan = planPrune(messages, opts)
+  const { messages: out, stats } = applyPrune(messages, plan, new Map([[plan.notices.get(1)!.key, '/d/n.txt']]), opts)
+  assert.equal(stats.noticesShortened, 1)
+  assert.ok(out[1]!.text.length < 900, `${out[1]!.text.length} characters`)
+  assert.match(out[1]!.text, /Background command "node - <<'EOF'/)
+  assert.match(out[1]!.text, /saved at \/d\/n\.txt/)
+})

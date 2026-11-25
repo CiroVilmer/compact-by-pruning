@@ -1,11 +1,12 @@
 # compact-by-pruning
 
 Answers a Claude Code compaction with the same conversation, pruned instead of summarised.
-Everything you and the assistant wrote stays. Thinking goes, and old large tool results are cut
-to their first 300 characters plus a note saying where the full text is.
+Everything you wrote and everything the assistant said to you stays. Thinking goes, and old
+large tool results, notices from background tasks and briefs to subagents are cut to their
+first 300 characters plus a note saying where the full text is.
 
 - Off unless the session's environment has `COMPACT_BY_PRUNING=on`. Then run `/compact`.
-- The full text of every result it cuts is saved, in clear text, under
+- The full text of everything it cuts is saved, in clear text, under
   `<transcript folder>/<session id>/pruned/`. Nothing deletes those files.
 - It makes no network request and starts no process.
 - Where Claude Code's organization guard loads (a Team or Enterprise login, or a machine with

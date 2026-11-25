@@ -1,7 +1,9 @@
 // The pruning itself, as pure functions over the message list a `session.compact` hook is handed.
 // No engine calls here, so it runs under plain Node in the tests and the bench.
 //
-// What it never does: rewrite, reorder or remove user or assistant text.
+// What it never does: rewrite, reorder or remove what the user typed or what the assistant said.
+// A notice from a background task is a user row, and a brief to a subagent is something the
+// assistant wrote, but neither is one of those: both are shortened when old and large.
 //
 // What the engine forces (found in the end-to-end runs, see the design document):
 //   - A message handed back with its `handle` is kept whole; one without is rebuilt from its
@@ -21,8 +23,9 @@
 //     handed back. Anthropic's rule for a client that cuts older turns is the same.
 //   - Rebuilt rows are sent as one message each. A call has to be followed at once by its result.
 //
-// Before the protected tail: large old tool results are shortened to a head plus a note saying
-// where the rest is. In the tail nothing is shortened.
+// Before the protected tail: large old tool results, notices from background tasks and briefs to
+// subagents are shortened to a head plus a note saying where the rest is. In the tail nothing is
+// shortened.
 // Everywhere: prompts keep their handles, assistant rows are rebuilt, thinking rows are dropped,
 // duplicate rows removed, each result is sent right after its call, and the calls of one
 // response go back as one message.
@@ -75,11 +78,32 @@ export const DEFAULTS: Options = {
   calls: 'batch',
 }
 
+/** Tools that start a subagent: the `prompt` they are passed is its brief. */
+const BRIEF_TOOLS = new Set(['Agent', 'Task'])
+/** How every note this plugin leaves in a conversation begins. */
+const NOTE = '[compact-by-pruning:'
+/**
+ * A row that is a notice from a background task or a subagent and nothing else. Such a notice
+ * arrives as a user row when the task ends between turns; the words are the task's. A prompt that
+ * quotes one does not start with it.
+ */
+const isNotice = (m: Message): boolean => m.role === 'user' && (m.toolResults?.length ?? 0) === 0 && /^\s*<task-notification>\s*<task-id>/.test(m.text)
+
 /** Tools whose output is a file on disk: a wrong cut costs one more Read. */
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
 
 export type Truncation = { tool_use_id: string; tool: string; text: string; file?: string }
-export type Plan = { tail: number; truncations: Map<string, Truncation> }
+/** Text other than a tool result that a prune shortens: `key` names its saved copy. */
+export type Cut = { key: string; text: string }
+export type Plan = {
+  tail: number
+  /** Tool results to shorten, by tool_use_id. */
+  truncations: Map<string, Truncation>
+  /** Notices from background tasks to shorten, by the position of their row. */
+  notices: Map<number, Cut>
+  /** Briefs to subagents to shorten, by the tool_use_id of the call that sent them. */
+  briefs: Map<string, Cut>
+}
 export type Stats = {
   messagesBefore: number
   messagesAfter: number
@@ -94,6 +118,10 @@ export type Stats = {
   toolSearchesCleared: number
   injectedKept: number
   injectedChars: number
+  noticesShortened: number
+  briefsShortened: number
+  /** Characters removed from notices and briefs; `charsRemoved` counts tool results. */
+  textCharsRemoved: number
 }
 
 const isImage = (x: unknown): boolean =>
@@ -133,6 +161,12 @@ export type Request = {
   left: { blocks: number; chars: number }
   /** tool_use_id to the position of the assistant message that made the call. */
   batchOf: Map<string, number>
+  /**
+   * Characters of the signatures of every thinking block. Thinking is not readable, but its
+   * signature grows with it: 4.35 to 4.53 characters per billed thinking token on the three real
+   * sessions measured.
+   */
+  thinkingChars: number
 }
 
 /**
@@ -180,9 +214,14 @@ export function readRequest(api: readonly ApiMessage[], rows: readonly Message[]
   const batchOf = new Map<string, number>()
   const own = new Map<string, string>()
   for (const m of rows) for (const r of m.toolResults ?? []) if (!own.has(r.tool_use_id)) own.set(r.tool_use_id, r.text)
+  let thinkingChars = 0
   api.forEach((m, position) => {
     if (m.role !== 'assistant' || !Array.isArray(m.content)) return
-    for (const b of m.content as { type?: unknown; id?: unknown }[]) if (b?.type === 'tool_use' && typeof b.id === 'string') batchOf.set(b.id, position)
+    for (const b of m.content as { type?: unknown; id?: unknown; signature?: unknown; data?: unknown }[]) {
+      if (b?.type === 'tool_use' && typeof b.id === 'string') batchOf.set(b.id, position)
+      else if (b?.type === 'thinking' && typeof b.signature === 'string') thinkingChars += b.signature.length
+      else if (b?.type === 'redacted_thinking' && typeof b.data === 'string') thinkingChars += b.data.length
+    }
   })
   for (const m of api) {
     if (m.role !== 'user' || !Array.isArray(m.content)) continue
@@ -212,10 +251,10 @@ export function readRequest(api: readonly ApiMessage[], rows: readonly Message[]
       }
     }
   }
-  return { after, inside, left, batchOf }
+  return { after, inside, left, batchOf, thinkingChars }
 }
 
-/** Decides where the tail starts and which tool results to shorten. Nothing is changed yet. */
+/** Decides where the tail starts and what to shorten. Nothing is changed yet. */
 export function planPrune(messages: readonly Message[], options: Options = DEFAULTS): Plan {
   const results = new Map<string, { index: number; result: ToolResult }>()
   messages.forEach((m, index) => {
@@ -274,7 +313,40 @@ export function planPrune(messages: readonly Message[], options: Options = DEFAU
     const file = FILE_TOOLS.has(use.tool) && typeof use.input.file_path === 'string' ? use.input.file_path : undefined
     truncations.set(use.tool_use_id, { tool_use_id: use.tool_use_id, tool: use.tool, text, ...(file ? { file } : {}) })
   }
-  return { tail, truncations }
+
+  // Old notices from background tasks. What the assistant took from one it said in its own
+  // words, which stay; measured on real sessions, no old notice had a line used again.
+  const notices = new Map<number, Cut>()
+  messages.forEach((m, index) => {
+    if (index < tail && isNotice(m) && m.text.length >= options.minDropChars) notices.set(index, { key: `notice-${index}`, text: m.text })
+  })
+  // Old briefs to subagents: the instructions served their purpose when the subagent answered.
+  // No other tool input is touched: a Write body is often the only copy of the file in context.
+  const briefs = new Map<string, Cut>()
+  for (const { index, use } of calls) {
+    const brief = use.input.prompt
+    if (index >= tail || !BRIEF_TOOLS.has(use.tool) || typeof brief !== 'string') continue
+    if (brief.length >= options.minDropChars && !brief.includes(NOTE)) briefs.set(use.tool_use_id, { key: `${use.tool_use_id}.brief`, text: brief })
+  }
+  return { tail, truncations, notices, briefs }
+}
+
+/** Characters of a notice's summary that stay in its shortened form. */
+const SUMMARY_CHARS = 160
+
+/** What a shortened notice reads as: whose words it held, how the report began, where it is. */
+export function shortenedNotice(text: string, savedAt: string, headChars: number): string {
+  // The summary of a background command is its whole command line: it gets a short start too.
+  const summary = text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim()
+  const what = summary === undefined ? '' : ` (${summary.length > SUMMARY_CHARS ? `${summary.slice(0, SUMMARY_CHARS)}…` : summary})`
+  const head = (text.match(/<result>([\s\S]*?)(<\/result>|$)/)?.[1] ?? '').trimStart().slice(0, headChars)
+  const began = head ? ` Its report began:]\n${head}\n[` : ' '
+  return `${NOTE} a background task reported here${what}. This is its notice, shortened to free context, not a message from the user.${began}${text.length - head.length} of ${text.length} characters were removed. The full notice is saved at ${savedAt}.]`
+}
+
+/** What a shortened brief reads as: its start, then where the rest went. */
+export function shortenedBrief(text: string, savedAt: string, headChars: number): string {
+  return `${text.slice(0, headChars)}\n${NOTE} ${text.length - headChars} of ${text.length} characters of this brief were removed to free context. The full brief is saved at ${savedAt}.]`
 }
 
 /** What a shortened result reads as: its start, then where the rest went. */
@@ -294,8 +366,9 @@ export function imageNote(tool: string, file: string | undefined): string {
 
 /**
  * Builds the pruned message list.
- * @param saved tool_use_id to the path its full output was saved at. A result that is neither
- *   saved nor a file on disk is left whole: there would be nowhere to get it back from.
+ * @param saved where each full text was saved: a result's by its tool_use_id, a notice's and a
+ *   brief's by their `key`. A result that is neither saved nor a file on disk is left whole, and
+ *   so is a notice or a brief that is not saved: there would be nowhere to get it back from.
  * @param request what readRequest found: injected text is handed back whole, in the same place,
  *   and with `calls: 'batch'` the calls of one response share a message.
  */
@@ -320,6 +393,9 @@ export function applyPrune(
     toolSearchesCleared: 0,
     injectedKept: 0,
     injectedChars: 0,
+    noticesShortened: 0,
+    briefsShortened: 0,
+    textCharsRemoved: 0,
   }
   const replacement = new Map<string, string>()
   for (const t of plan.truncations.values()) {
@@ -333,6 +409,16 @@ export function applyPrune(
     replacement.set(t.tool_use_id, text)
     stats.resultsShortened++
     stats.charsRemoved += t.text.length - text.length
+  }
+
+  const briefs = new Map<string, string>()
+  for (const [id, cut] of plan.briefs ?? []) {
+    const savedAt = saved.get(cut.key)
+    const text = savedAt ? shortenedBrief(cut.text, savedAt, options.headChars) : cut.text
+    if (text.length >= cut.text.length) continue
+    briefs.set(id, text)
+    stats.briefsShortened++
+    stats.textCharsRemoved += cut.text.length - text.length
   }
 
   const uses = new Map<string, ToolUse>()
@@ -424,7 +510,15 @@ export function applyPrune(
       // A prompt keeps its handle: it may carry more than text, and the engine links it in place,
       // together with what it injected after it.
       if (own.length === 0) {
-        out.push(m)
+        // A notice from a background task is not the user's text: an old one is shortened.
+        const cut = plan.notices?.get(index)
+        const savedAt = cut && saved.get(cut.key)
+        const text = cut && savedAt ? shortenedNotice(cut.text, savedAt, options.headChars) : undefined
+        if (text !== undefined && text.length < m.text.length) {
+          out.push({ role: 'user', text, toolUses: [] })
+          stats.noticesShortened++
+          stats.textCharsRemoved += m.text.length - text.length
+        } else out.push(m)
         return
       }
       // Sent here only when its call was never handed over; otherwise it already went out.
@@ -451,7 +545,7 @@ export function applyPrune(
     const toolUses = m.toolUses.map((t) => ({
       tool_use_id: t.tool_use_id,
       tool: t.tool,
-      input: t.input,
+      input: briefs.has(t.tool_use_id) ? { ...t.input, prompt: briefs.get(t.tool_use_id)! } : t.input,
       ...(replacement.has(t.tool_use_id) ? { text: replacement.get(t.tool_use_id)! } : t.text === undefined ? {} : { text: t.text }),
       ...(t.isError ? { isError: true as const } : {}),
     }))
