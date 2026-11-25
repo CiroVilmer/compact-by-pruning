@@ -808,6 +808,90 @@ to this one cuts long inputs and reports that the middle of a written file is th
   pruned by the code from before the fix for notices inside results, and lost four reports. A
   session has to be started again after a seating.
 
+## Implementation v0.4 (2026-11-25): messages to subagents, and prose file bodies on request
+
+The first real prune with v0.3 (`docs/evaluations/2026-11-25-first-v0.3-prune.md`) freed 32.4%
+and left 661,406 tokens, 45% of them what the assistant had passed to its tools: Write bodies
+about 152,000, shell commands 64,000, messages to subagents 29,000. v0.3.1 fixed the one fault
+that prune showed: a notice inside a result that is a list of blocks was not found.
+
+### What changed
+
+1. **Old messages to subagents are shortened.** The `message` of a SendMessage call, before the
+   tail and over 1,500 characters, keeps its first 300 and gets a note, as a brief does. The
+   engine keeps a second copy of the text in the same call; both are shortened.
+2. **The bodies of prose files are shortened when asked.** With
+   `COMPACT_BY_PRUNING_WRITE_BODIES=prose`, the `content` of a Write to a `.md`, `.mdx` or `.txt`
+   file, over 1,500 characters and older than the newest 150 messages (about fifty API calls),
+   keeps its first 300 and a note. The note says the body is what was written then, not what the
+   file holds now, and to read the file before changing it. `prose-small` leaves a body of
+   12,000 characters or more whole. Off by default.
+
+Neither is shortened unless its full text was saved first. No other tool input changes.
+
+### Which inputs, and why a rule
+
+`bench/experiment-input-rules.mjs` scores every old, long tool input on the sessions that reach
+the trigger (44 at 300K, 36 at 500K) by what is known at the cut, against whether the agent used
+its removed part afterwards.
+
+| Input | Used later, 300K / 500K | How |
+|---|---|---|
+| Message to a subagent | 0% / 0% (5 and 39 items) | |
+| Shell command | 4% / 3% | |
+| Edit strings | 7% / 6% | |
+| Write body, prose file | 16% / 10% | never by a later Write of the file |
+| Write body, code file | 29% / 47% | mostly by a later Write of the file |
+
+- *Messages to subagents*: not one used. Chosen, on by default.
+- *Prose bodies*: used about twice as often as the results already cut, and never to rewrite
+  the file from memory, which is the use that loses content. A recent one is still being worked
+  from: at 300K the newer half is used 27% of the time and the older half 5%; past about fifty
+  calls age stops mattering (10% and 10% at 500K). Large documents are used more than small ones
+  (29% and 23% from 12,000 characters, 5% and 3% under), in part because a longer text has more
+  lines that can match. Chosen as a setting, off until real prunes show how often a cut file is
+  read again.
+- *Code bodies*: up to one in two is used, by rewriting the file. Left whole.
+- *"Written again later" and "read again later"*: almost never true on these sessions (1 and 14
+  bodies; none read whole again). Not rules.
+- *Shell commands and Edit strings*: left alone, as decided for v0.3.
+
+A model was not given the decision. Cutting every Write body frees, net of the files read
+again, the same as cutting exactly the ones never used: 69% against 70% of their characters at
+300K, 58% against 58% at 500K, because a wrong cut costs one read of the file. A judge can avoid
+those reads; it cannot free more. The signals a judge would use rank later use weakly (age 0.66
+to 0.69, size 0.66, code against prose 0.60 to 0.69), no better than the hosted judge did for
+results. A summary was not used either: it would put text the assistant did not write into a
+call it made, and the file on disk is the whole copy.
+
+Outside evidence, sources opened:
+
+- Gemini CLI is the one harness found that cuts inputs in the live history: any string in a
+  call's arguments over 8,000 tokens is replaced by a pointer to a saved file, the other
+  arguments untouched. OpenCode clips inputs only in the transcript it hands its summariser;
+  Roo Code never does.
+- AgentDiet lets a small model rewrite old steps, arguments included, and reports no breakdown
+  for arguments. On its tuning set the model reflectors pass 60 to 65 of 100, deleting 75% at
+  random passes 64, deleting everything passes 58 and the unreduced agent 65.
+- Anthropic's `clear_tool_inputs` clears call parameters with the results. Off by default.
+
+### Checked so far
+
+- 52 unit tests, each new one seen failing first.
+- The plugin's own code over 40 real sessions at 500K, with file bodies off and on: all
+  invariants hold, now including that no tool input changes but a planned brief, message or
+  file body, and that only prose bodies are planned. 39 messages and 87 bodies shortened in
+  all; the median freed goes from 39.4% to 41.9% with bodies on.
+
+### Open
+
+- Not seated, not run end to end, not run on a real session. `e2e/run.sh` now writes a plan to
+  a prose file, cuts its body in one fork and asks for a sentence of it.
+- The 10 to 16% for prose is a lower bound: the measure sees lines reused word for word, and a
+  plan being carried out is used without being copied. `bench/evaluate-prune.mjs` counts the
+  files whose body was cut and that were read again afterwards; that count decides whether the
+  setting becomes the default.
+
 ## Verification before building
 
 1. Done, see the spike result of 2026-11-19 above.

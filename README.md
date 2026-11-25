@@ -7,8 +7,9 @@ in order. What goes:
 - thinking, all of it;
 - the body of old, large tool results, cut to its first 300 characters plus a note that says the
   output is incomplete and where the rest is;
-- old, large notices from background tasks and subagents, and old, long briefs the assistant
-  sent to subagents, cut the same way.
+- old, large notices from background tasks and subagents, and old, long briefs and messages the
+  assistant sent to subagents, cut the same way;
+- only if you ask for it: the body of old documents the assistant wrote to prose files.
 
 The full text of everything it cuts is saved to disk first.
 
@@ -25,8 +26,10 @@ the API would not accept back, and leaves a note wherever it removed something.
 Early, and used by one person. It is unit-tested, checked against real transcripts and run end
 to end on scratch sessions (`e2e/run.sh`). It has run on three real long sessions and freed
 43%, 46% and 28% of the context. All three are measured in [docs/evaluations/](docs/evaluations/),
-faults included. The third, an orchestrating session, is why notices and briefs are now
-shortened; that change passes the end-to-end test and has not yet run on a real session.
+faults included. The third, an orchestrating session, is why notices and briefs are shortened:
+its second prune, the first with those cuts, freed 32%. Shortening messages to subagents and,
+on request, the bodies of prose files is newer: it passes the unit tests and the check over real
+transcripts, and has not yet run on a real session.
 
 Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
 compaction (`session.compact`), which is a young API: a new Claude Code version can break it.
@@ -48,9 +51,13 @@ compaction (`session.compact`), which is a young API: a new Claude Code version 
 - Never shortened: anything in the newest 30 messages, the newest 100,000 characters of tool
   output, anything under 1,500 characters, failed calls, and what a subagent returned as the
   result of its call.
-- Of what the assistant passed to its tools, only briefs to subagents are shortened. A file body
-  passed to Write is often the only copy of that file left in context, and on real sessions the
-  agent went back to one in three of them.
+- Of what the assistant passed to its tools, only briefs and messages to subagents are
+  shortened. A file body passed to Write is often the only copy of that file left in context, and
+  on real sessions the agent went back to one in three of them, mostly to rewrite code from what
+  it had written. Prose files are the exception: one in ten is used again and none is rewritten
+  from memory, so `COMPACT_BY_PRUNING_WRITE_BODIES=prose` shortens the body of a `.md`, `.mdx` or
+  `.txt` file written more than about fifty API calls ago. The note says to read the file before
+  changing it.
 - Calls the model made together go back as one message with their results in the next, as the
   request had them.
 - An image inside a tool result does not survive a prune: the engine only lets a rebuilt tool
@@ -135,7 +142,8 @@ All read from the session's environment.
 | `COMPACT_BY_PRUNING_ALLOW_IMAGE_LOSS=on` | Prunes even when the newest messages hold images |
 | `COMPACT_BY_PRUNING_ALLOW_INJECTED_LOSS=on` | Prunes even when the request cannot be read |
 | `COMPACT_BY_PRUNING_CALLS=pair` | Hands every call back in its own message instead of in its batch |
-| `COMPACT_BY_PRUNING_KEEP_MESSAGES`, `_PROTECT_CHARS`, `_MIN_CHARS`, `_MIN_REDUCTION` | The tail, the protected output, the smallest text worth shortening and the 10% floor; for tests on short sessions |
+| `COMPACT_BY_PRUNING_WRITE_BODIES=prose` | Also shortens the bodies of old documents written to prose files; `prose-small` only those under 12,000 characters |
+| `COMPACT_BY_PRUNING_KEEP_MESSAGES`, `_KEEP_BODY_MESSAGES`, `_PROTECT_CHARS`, `_MIN_CHARS`, `_MIN_REDUCTION` | The tail, the newest messages in which no file body is shortened, the protected output, the smallest text worth shortening and the 10% floor; for tests on short sessions |
 
 ## Repository layout
 

@@ -3,6 +3,24 @@
 What changed in the plugin, newest first. The reasons and the measurements behind each change
 are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
 
+## 0.4.0 — 2026-11-25
+
+Prompted by what the first real prune with v0.3 left: 45% of it was what the assistant had
+passed to its tools, and half of that was file bodies.
+
+- **Old messages to subagents are shortened**, like briefs: over 1,500 characters and before the
+  newest 30 messages, a message sent to a running subagent keeps its first 300 characters and a
+  note. On real sessions no line of one was used again.
+- **The bodies of prose files can be shortened, off by default.** With
+  `COMPACT_BY_PRUNING_WRITE_BODIES=prose`, the body of a `.md`, `.mdx` or `.txt` file written
+  more than about fifty API calls ago keeps its first 300 characters and a note that says to
+  read the file before changing it. `prose-small` does the same only under 12,000 characters.
+  On real sessions the agent used one prose body in ten again and never rewrote one from memory.
+- Not changed, on purpose: the bodies of code files, which the agent rewrites from what it wrote
+  before, Edit strings and shell commands.
+- No model decides any of this. Measured on real sessions, cutting every body frees the same as
+  a judge that knows which ones will be needed, because a wrong cut costs one read of the file.
+
 ## 0.3.1 — 2026-11-25
 
 Prompted by the first real prune with v0.3, which lost one subagent's report.

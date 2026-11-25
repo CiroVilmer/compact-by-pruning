@@ -2,8 +2,10 @@
 
 Answers a Claude Code compaction with the same conversation, pruned instead of summarised.
 Everything you wrote and everything the assistant said to you stays. Thinking goes, and old
-large tool results, notices from background tasks and briefs to subagents are cut to their
-first 300 characters plus a note saying where the full text is.
+large tool results, notices from background tasks, and briefs and messages to subagents are cut
+to their first 300 characters plus a note saying where the full text is. With
+`COMPACT_BY_PRUNING_WRITE_BODIES=prose`, so are the bodies of old documents written to prose
+files.
 
 - Off unless the session's environment has `COMPACT_BY_PRUNING=on`. Then run `/compact`.
 - The full text of everything it cuts is saved, in clear text, under
