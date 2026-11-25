@@ -5,7 +5,7 @@
 //   node bench/evaluate-prune.mjs <session-id> [boundary-number, 1 = first]
 //
 // Prints one JSON report: tokens before and after, what each kind of content weighed, what was
-// shortened (results, and from v0.3 notices and briefs), what went missing that the plugin never
+// shortened (results, notices, and what tools were passed: briefs, messages, file bodies), what went missing that the plugin never
 // meant to remove, what the agent fetched again, how the context grew back, and what the rewrite
 // cost. docs/evaluations/ holds the reports written from it.
 //
@@ -168,11 +168,19 @@ for (const it of items) {
 
 // ---- What v0.3 shortens besides results: old notices that are user rows, and old briefs to
 // subagents. Every other tool input has to come out of a prune as it went in.
+// What the assistant passed to a tool that a prune may shorten: the field that holds it.
+const textInput = (tool, input) => (BRIEF_TOOLS.has(tool) && typeof input.prompt === 'string' ? { kind: 'briefs', fields: ['prompt'], text: input.prompt }
+  : tool === 'SendMessage' && typeof (input.message ?? input.content) === 'string' ? { kind: 'messages', fields: ['message', 'content'], text: input.message ?? input.content }
+    : tool === 'Write' && typeof input.content === 'string' ? { kind: 'fileBodies', fields: ['content'], text: input.content }
+      : null)
+const inputKind = () => ({ before: 0, shortened: 0, charsBefore: 0, charsAfter: 0, longLeftWhole: 0, otherFieldsChanged: 0 })
 const shortened = {
   notices: { before: pre.totals.notices, whole: 0, shortened: 0, gone: 0, charsBefore: pre.totals.noticeChars, charsAfter: post.totals.noticeChars, longLeftWhole: 0 },
-  briefs: { before: pre.totals.briefs, shortened: 0, charsBefore: pre.totals.briefChars, charsAfter: post.totals.briefChars, longLeftWhole: 0, otherFieldsChanged: 0 },
+  briefs: inputKind(), messages: inputKind(), fileBodies: inputKind(),
   otherInputsChanged: {}, callsGone: 0,
 }
+// Files whose written body was shortened: reading one again afterwards is the cost of that cut.
+const cutBodyFiles = new Map()
 {
   const wholeAfter = new Set(post.noticeTexts)
   const shortAfter = post.noticeTexts.filter(isShortenedNotice)
@@ -186,14 +194,20 @@ const shortened = {
   for (const [toolId, before] of pre.inputs) {
     const after = post.inputs.get(toolId)
     if (!after) { shortened.callsGone++; continue }
-    const brief = BRIEF_TOOLS.has(before.tool) && typeof before.input.prompt === 'string'
-    if (stable(before.input) === stable(after.input)) { if (brief && before.input.prompt.length >= LONG && !before.input.prompt.includes(NOTE)) shortened.briefs.longLeftWhole++; continue }
-    const cut = brief && typeof after.input.prompt === 'string' && after.input.prompt.includes(NOTE) && after.input.prompt.length < before.input.prompt.length
+    const was = textInput(before.tool, before.input)
+    const now = textInput(after.tool, after.input)
+    const k = was && shortened[was.kind]
+    if (k) { k.before++; k.charsBefore += was.text.length; k.charsAfter += now?.text.length ?? 0 }
+    if (stable(before.input) === stable(after.input)) { if (k && was.text.length >= LONG && !was.text.includes(NOTE)) k.longLeftWhole++; continue }
+    const cut = k && now && now.text.includes(NOTE) && now.text.length < was.text.length
     if (!cut) { shortened.otherInputsChanged[before.tool] = (shortened.otherInputsChanged[before.tool] ?? 0) + 1; continue }
-    shortened.briefs.shortened++
-    if (stable({ ...before.input, prompt: '' }) !== stable({ ...after.input, prompt: '' })) shortened.briefs.otherFieldsChanged++
+    k.shortened++
+    const blank = (input) => stable({ ...input, ...Object.fromEntries(was.fields.filter((f) => f in input).map((f) => [f, ''])) })
+    if (blank(before.input) !== blank(after.input)) k.otherFieldsChanged++
+    if (was.kind === 'fileBodies' && typeof before.input.file_path === 'string') cutBodyFiles.set(norm(before.input.file_path), was.text.length)
   }
 }
+const inputCharsCut = (kind) => shortened[kind].charsBefore - shortened[kind].charsAfter
 
 // ---- Token weights, fitted on this session: the growth of the context from one call to the
 // next against what was added in between.
@@ -278,7 +292,9 @@ const parts = {
   thinking: round(thinkPre * thinkWeight),
   skillBodies: round((pre.totals.skillBodyChars - post.totals.skillBodyChars) * tokPerTextChar),
   notices: round((pre.totals.noticeChars - post.totals.noticeChars) * tokPerTextChar),
-  briefs: round((pre.totals.briefChars - post.totals.briefChars) * tokPerTextChar),
+  briefs: round(inputCharsCut('briefs') * tokPerTextChar),
+  messages: round(inputCharsCut('messages') * tokPerTextChar),
+  fileBodies: round(inputCharsCut('fileBodies') * tokPerTextChar),
   attachments: round(attCharsRemoved * tokPerTextChar),
   toolsUnloaded: 0,
   promptsAdded: -round((post.totals.promptChars + post.totals.otherMetaChars - pre.totals.promptChars - pre.totals.otherMetaChars) * tokPerTextChar),
@@ -351,6 +367,9 @@ for (const u of postUses) {
 regret.broughtBack.ofCutItems = backItems.size
 regret.cutItems = cutItems.length
 regret.distinctFilesReread = new Set(regret.rereadsOfCutFile.map((x) => norm(x.file))).size
+// A file whose written body was shortened and that was read afterwards: what that cut gave back.
+regret.rereadsOfCutBody = postUses.filter((u) => u.tool === 'Read' && typeof u.input.file_path === 'string' && cutBodyFiles.has(norm(u.input.file_path))).map((u) => ({ file: u.input.file_path, bodyChars: cutBodyFiles.get(norm(u.input.file_path)), chars: postResults.get(u.id)?.text.length ?? 0 }))
+regret.cutBodies = { files: cutBodyFiles.size, filesReadAgain: new Set(regret.rereadsOfCutBody.map((x) => norm(x.file))).size, charsReadBack: regret.rereadsOfCutBody.reduce((a, x) => a + x.chars, 0) }
 
 // ---- What the prune left alone: tool call inputs. Visible output tokens (billed output minus
 // thinking) are exactly the assistant's text plus its tool calls.
@@ -378,8 +397,8 @@ const injectedChars = (m) => Object.values(m.totals.attachments).reduce((a, x) =
 const remaining = {
   total: firstPost.ctx,
   cachedPrefixSystemAndTools: firstPost.read,
-  // Less what was cut from briefs, which are tool call inputs.
-  assistantTextAndToolCalls: visiblePre - parts.briefs,
+  // Less what was cut from briefs, messages and file bodies, which are tool call inputs.
+  assistantTextAndToolCalls: visiblePre - parts.briefs - parts.messages - parts.fileBodies,
   toolResults: round((post.totals.resultChars - placeholderChars) * tokPerResultChar),
   injectedText: round(injectedChars(post) * tokPerTextChar),
 }
@@ -436,7 +455,7 @@ const seen = {
 // From v0.3 the hook's estimate also counts the thinking that is dropped, sized from the
 // signatures, and what is cut from notices and briefs. Rebuilt here with the plugin's constants.
 {
-  const textChars = shortened.notices.charsBefore - shortened.notices.charsAfter + shortened.briefs.charsBefore - shortened.briefs.charsAfter
+  const textChars = shortened.notices.charsBefore - shortened.notices.charsAfter + inputCharsCut('briefs') + inputCharsCut('messages') + inputCharsCut('fileBodies')
   const tokens = Math.round(shortenedChars / 2.2 + textChars / 2.5) + Math.round(pre.totals.thinkingSignatureChars / 4.45)
   seen.hookEstimateWithThinkingAndText = { tokens, share: round(tokens / lastPre.ctx, 3), signatureCharsPerThinkingToken: thinkPre ? round(pre.totals.thinkingSignatureChars / thinkPre, 2) : null }
 }
