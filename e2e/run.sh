@@ -5,11 +5,14 @@
 # sent as missing, the skill gone.
 #
 # A base session loads a skill with the Skill tool and again as a slash command, loads a tool
-# with ToolSearch, gets a notice from a background command while another tool runs, and reads six
-# files of random records and one image, every batch as parallel calls, then solves a puzzle. It is forked from that same state and each fork is compacted
+# with ToolSearch, gets a notice from a background command while another tool runs, sends a
+# subagent a brief and gets its report, and reads six files of random records and one image, every
+# batch as parallel calls, then solves a puzzle. It is forked from that same state and each fork is compacted
 # differently:
 #   small   pruned with a 4-message tail, the default settings;
 #   pair    the same, every call handed back in its own message instead of in its batch;
+#   cuts    the same as small with the size limit lowered, so that the brief to the subagent
+#           and its notice, both short here, are old and large enough to be shortened;
 #   wide    pruned with a 12-message tail that holds calls, results and the image;
 #   guard   the wide tail without permission to lose its image: the prune must refuse;
 #   native  compacted by the built-in summary, for comparison.
@@ -34,13 +37,14 @@ ask() { # ask <label> <session args...> -- <prompt>
   local args=(); while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
   # The probe writes the conversation as it stands before this prompt: after a prune, the pruned one.
   PROBE_OUT="$work/$label.request.json" MSYS_NO_PATHCONV=1 claude -p "$*" "${args[@]}" --plugin-dir "$here/probe" --model sonnet --effort high \
-    --allowedTools Read Skill ToolSearch Bash --output-format json --debug-file "$work/$label.log" < /dev/null > "$label.json"
+    --allowedTools Read Skill ToolSearch Bash Agent --output-format json --debug-file "$work/$label.log" < /dev/null > "$label.json"
   node -e "const j=JSON.parse(require('fs').readFileSync('$label.json','utf8')); console.log('$label'.padEnd(15), JSON.stringify({error:j.is_error, calls:j.num_turns, result:String(j.result??'').replace(/\s+/g,' ').slice(0,60)}))"
 }
 ask turn1 -- "In ONE response, call these tools in parallel: Skill with skill 'stop-slop', ToolSearch with query 'select:NotebookEdit', and Read on file-1.txt, file-2.txt and file-3.txt. Then reply with record 7 of each file, nothing else."
 base="$(sid turn1)"
 ask slash --resume "$base" -- "/stop-slop Rewrite in six words: 'It is important to note that we are very excited about this.'"
 ask notice --resume "$base" -- "Do exactly this, in order. 1) With the Bash tool and run_in_background true, run: sleep 3; echo e2e-background-done. 2) Then, in a separate response, run with the Bash tool in the foreground: sleep 12; echo waited. 3) Reply with only OK."
+ask brief --resume "$base" -- "Do exactly this. 1) Call the Agent tool once, with run_in_background true, description 'Echo test', and a prompt of at least six full sentences telling the subagent to use no tools and to reply with the word PONG followed by three sentences about why the sky is blue. 2) Reply with only LAUNCHED. If a notice about that agent arrives afterwards, reply with only RECEIVED."
 ask turn2 --resume "$base" -- "In ONE response, call Read in parallel on file-4.txt, file-5.txt, file-6.txt and pixel.png. Then reply with record 7 of each text file, nothing else."
 ask turn3 --resume "$base" -- "No tools. Six people A to F sit in a row. A is left of B. C is not at either end. D is immediately right of E. F is not next to A. How many arrangements are valid? Check carefully and answer in two lines."
 
@@ -52,6 +56,7 @@ fork() { # fork <label> <VAR=value...>: compact a fork of the base with those se
 }
 fork small COMPACT_BY_PRUNING_KEEP_MESSAGES=4
 fork pair COMPACT_BY_PRUNING_KEEP_MESSAGES=4 COMPACT_BY_PRUNING_CALLS=pair
+fork cuts COMPACT_BY_PRUNING_KEEP_MESSAGES=4 COMPACT_BY_PRUNING_MIN_CHARS=300
 fork wide COMPACT_BY_PRUNING_KEEP_MESSAGES=12 COMPACT_BY_PRUNING_ALLOW_IMAGE_LOSS=on
 COMPACT_BY_PRUNING_KEEP_MESSAGES=12 ask guard-prune --resume "$base" --fork-session -- "/compact"
 small="$(sid small-prune)"
@@ -66,15 +71,15 @@ ask native-ok --resume "$(sid native)" -- "Reply with only the word OK."
 echo "--- how the engine treated the hook ---"
 grep -h -E "compact-by-pruning.*(loaded \(|bypassed|answered session.compact|skipped|failed)" ./*.log | sed 's/^[^ ]* \[DEBUG\] //' | sed 's/ in [0-9.]*ms//' | sort | uniq -c | cut -c1-190
 echo "--- what the pruner reported ---"
-for l in small-prune pair-prune wide-prune guard-prune small-prune2; do printf '%-13s ' "$l"; grep -h -o 'compact-by-pruning: {.*}' "$l.log" | sort -u | sed 's/compact-by-pruning: //' | cut -c1-520; echo; done
+for l in small-prune pair-prune cuts-prune wide-prune guard-prune small-prune2; do printf '%-13s ' "$l"; grep -h -o 'compact-by-pruning: {.*}' "$l.log" | sort -u | sed 's/compact-by-pruning: //' | cut -c1-520; echo; done
 echo "--- the request before any compaction, as it stood ahead of the puzzle turn ---"
 node "$here/request.mjs" "$work/turn3.request.json"
 echo "--- is anything from before the compaction still sent, or a result sent as missing? (chain.mjs) ---"
-for l in small pair wide; do printf '%-6s ' "$l"; node "$here/chain.mjs" "$(sid "$l-prune")" 1; done
+for l in small pair cuts wide; do printf '%-6s ' "$l"; node "$here/chain.mjs" "$(sid "$l-prune")" 1; done
 printf 'small, second prune: '; node "$here/chain.mjs" "$small" 2
 printf 'guard (must not have compacted): '; node "$here/chain.mjs" "$(sid guard-prune)" 1
 echo "--- what the model is sent after each prune (request.mjs) ---"
-for l in small pair wide; do printf '%-6s ' "$l"; node "$here/request.mjs" "$work/$l-ok.request.json"; done
+for l in small pair cuts wide; do printf '%-6s ' "$l"; node "$here/request.mjs" "$work/$l-ok.request.json"; done
 printf 'small, second prune: '; node "$here/request.mjs" "$work/small-ok2.request.json"
 echo "--- context of the one-word turn after each compaction ---"
 echo "These differ by several thousand tokens from run to run with the tools each process has loaded: compare the characters request.mjs prints."
