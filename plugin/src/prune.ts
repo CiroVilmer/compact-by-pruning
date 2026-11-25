@@ -231,7 +231,10 @@ export function readRequest(api: readonly ApiMessage[], rows: readonly Message[]
       if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
         anchor = b.tool_use_id
         // What the request holds past the tool's own output was appended by the engine.
-        const sent = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? (b.content as { text?: unknown }[]).map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n') : ''
+        // A result that is a list of blocks (an image, a subagent's launch) gets each appended
+        // text as a block of its own: joined with a blank line they read like a text result, where
+        // a blank line comes before each. An image block has no text.
+        const sent = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? (b.content as { text?: unknown }[]).map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n\n') : ''
         const output = own.get(anchor)
         const appended = output !== undefined && sent.startsWith(output) ? sent.slice(output.length).split(INJECTED_BREAK) : splitInjected(sent).tail
         for (const part of appended) {

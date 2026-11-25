@@ -417,6 +417,34 @@ test('a notice appended to a tool result is found, and one typed mid-turn too', 
   assert.equal(found.after.size, 0)
 })
 
+// A result whose content is a list of blocks gets what the engine appends as blocks of its own,
+// as the request of an end-to-end run showed for an image and for a subagent's launch.
+test('a notice that follows an image inside a tool result is found', () => {
+  const image: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'p', text: '', isError: false, result: { type: 'image', file: {} } }], handle: 'res-p' }
+  const rows = [user('q'), call('p', 'Read', { file_path: 'plot.png' }), image]
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [apiUse('p', 'Read')] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p', content: [{ type: 'image', source: { type: 'base64', data: 'AAAA' } }, apiText(LISTING), apiText(NOTICE)] }] },
+  ]
+  const found = readRequest(api, rows)
+  assert.deepEqual([...found.inside], [['p', [NOTICE]]])
+  assert.equal(found.left.blocks, 1, 'the listing is counted, not carried')
+})
+
+test('a notice that is a block of its own after the text of a tool result is found', () => {
+  const rows = [user('q'), call('g', 'Agent', { prompt: 'go' }), result('g', 'Async agent launched successfully.')]
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [apiUse('g', 'Agent')] },
+    // The row holds the output without the line break the request ends it with.
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'g', content: [apiText('Async agent launched successfully.\n'), apiText(NOTICE), apiText(MIDTURN)] }] },
+  ]
+  const found = readRequest(api, rows)
+  assert.deepEqual([...found.inside], [['g', [NOTICE, MIDTURN]]])
+  assert.equal(found.left.blocks, 0)
+})
+
 test('what was appended to a result goes back appended to it, whole', () => {
   const messages = [user('q'), call('a', 'Bash', { command: 'sleep 9' }), result('a', 'waited'), say('ok'), ...tail(6)]
   const { messages: out, stats } = applyPrune(messages, planPrune(messages, opts), new Map(), opts, { inside: new Map([['a', [NOTICE, OTHER]]]) })

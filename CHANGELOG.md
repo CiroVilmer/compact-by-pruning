@@ -3,6 +3,15 @@
 What changed in the plugin, newest first. The reasons and the measurements behind each change
 are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
 
+## 0.3.1 — 2026-11-25
+
+Prompted by the first real prune with v0.3, which lost one subagent's report.
+
+- **A notice inside a result that is not plain text is carried across.** When a tool's result
+  is an image, or a subagent's launch, the engine appends a notice as a block of its own inside
+  that result. The plugin looked for a blank line before it and found none, so a report that
+  arrived while an image was being read was left behind.
+
 ## 0.3.0 — 2026-11-25
 
 Prompted by the third real prune, on a session that ran 38 subagents: it freed 28% where the
