@@ -33,6 +33,8 @@ const boundaries = rows.map((r, i) => (r.subtype === 'compact_boundary' ? i : -1
 const B = boundaries[nth - 1]
 if (B === undefined) { console.error('no such compaction in this transcript'); process.exit(2) }
 const END = boundaries[nth] ?? rows.length
+// The compaction before this one, if any: what it removed is no longer part of "before".
+const PREV = boundaries[nth - 2] ?? -1
 
 const MISSING = 'Tool result missing due to internal error'
 const NOTE = '[compact-by-pruning:'
@@ -73,13 +75,16 @@ const calls = []
 const lastPre = [...calls].reverse().find((c) => c.i < B)
 const firstPost = calls.find((c) => c.i > B)
 const postCalls = calls.filter((c) => c.i > B)
-const preCalls = calls.filter((c) => c.i < B)
+const preCalls = calls.filter((c) => c.i < B && c.i > PREV)
 
 // ---- The two conversations.
 const byUuid = new Map(rows.filter((r) => r.uuid).map((r) => [r.uuid, r]))
 const indexOf = new Map(rows.map((r, i) => [r.uuid, i]))
 const chainFrom = (leaf) => { const out = []; const seen = new Set(); for (let c = leaf; c && !seen.has(c.uuid); c = byUuid.get(c.parentUuid)) { seen.add(c.uuid); out.push(c) } return out.reverse() }
-const preRows = rows.slice(0, B).filter(conv)
+// After an earlier compaction the conversation is what that one left, the chain back from its
+// first API call, plus every row since. A resumed session can repeat rows.
+const uniq = (list) => { const seen = new Set(); return list.filter((r) => !seen.has(r.uuid) && seen.add(r.uuid)) }
+const preRows = uniq(PREV < 0 ? rows.slice(0, B).filter(conv) : [...chainFrom(byUuid.get(rows[preCalls[0].i].parentUuid)), ...rows.slice(preCalls[0].i, B)].filter(conv))
 const postRows = chainFrom(byUuid.get(rows[firstPost.i].parentUuid)).filter(conv)
 
 const uses = new Map()
@@ -149,7 +154,7 @@ for (const [toolId, before] of pre.results) {
   const use = uses.get(toolId)
   const after = post.results.get(toolId)
   const afterText = after?.text ?? ''
-  const fate = placeholders.includes(toolId) ? 'placeholder' : !after ? 'gone' : before.images.length && !after.images.length ? 'image-removed' : afterText.includes('held an image') ? 'emptied-and-called-an-image' : afterText.includes(NOTE) && afterText.length < before.text.length ? 'shortened' : 'whole'
+  const fate = placeholders.includes(toolId) ? 'placeholder' : !after ? 'gone' : before.images.length && !after.images.length ? 'image-removed' : afterText.includes('held an image') ? 'emptied-and-called-an-image' : afterText.includes(NOTE) && afterText.length < before.text.length ? 'shortened' : before.text.includes(NOTE) ? (afterText === before.text ? 'shortened-earlier' : 'shortened-earlier-and-changed') : 'whole'
   items.push({ toolId, tool: use?.tool ?? '?', file: typeof use?.input.file_path === 'string' ? use.input.file_path : undefined, input: use?.input ?? {}, before: before.text, images: before.images, after: afterText, fate })
 }
 const byFate = {}
@@ -219,7 +224,7 @@ function added(fromRow, toRow) {
 const steps = []
 for (let k = 0; k + 1 < calls.length; k++) {
   const a = calls[k], b = calls[k + 1]
-  if (a.i < B && b.i > B) continue
+  if (boundaries.some((x) => a.i < x && b.i > x)) continue
   steps.push({ side: a.i < B ? 'pre' : 'post', delta: b.ctx - a.ctx, think: a.think, visible: a.out - a.think, ...added(a.i, b.i) })
 }
 function fit(data, features) {
@@ -306,7 +311,7 @@ parts.toolsUnloaded = round(toolsUnloaded.reduce((a, t) => a + t.chars, 0) * tok
 parts.unexplained = freed - Object.values(parts).reduce((a, v) => a + v, 0)
 
 // ---- Regret: what the agent fetched again after the prune.
-const cutItems = items.filter((it) => it.fate !== 'whole')
+const cutItems = items.filter((it) => it.fate !== 'whole' && it.fate !== 'shortened-earlier')
 const cutByFile = new Map()
 for (const it of cutItems) if (it.file) cutByFile.set(norm(it.file), [...(cutByFile.get(norm(it.file)) ?? []), it])
 const cutCommands = new Map(cutItems.filter((it) => !it.file).map((it) => [`${it.tool}:${JSON.stringify(it.input)}`, it]))
@@ -367,12 +372,14 @@ const toolInputs = { byTool: {}, writes: { calls: 0, chars: 0, rewrittenLater: {
     if (lastTouch.get(f) > u.i) { wr.touchedLater.calls++; wr.touchedLater.chars += chars }
   }
 }
-const visiblePre = preCalls.reduce((a, c) => a + c.out - c.think, 0)
-const injectedChars = (m) => Object.values(m.totals.attachments).reduce((a, x) => a + x.chars, 0) + m.totals.promptChars + m.totals.otherMetaChars + m.totals.skillBodyChars
+// Counted from the session's start: no compaction answered by the plugin removes them.
+const visiblePre = calls.filter((c) => c.i < B).reduce((a, c) => a + c.out - c.think, 0)
+const injectedChars = (m) => Object.values(m.totals.attachments).reduce((a, x) => a + x.chars, 0) + m.totals.promptChars + m.totals.otherMetaChars + m.totals.skillBodyChars + m.totals.noticeChars
 const remaining = {
   total: firstPost.ctx,
   cachedPrefixSystemAndTools: firstPost.read,
-  assistantTextAndToolCalls: visiblePre,
+  // Less what was cut from briefs, which are tool call inputs.
+  assistantTextAndToolCalls: visiblePre - parts.briefs,
   toolResults: round((post.totals.resultChars - placeholderChars) * tokPerResultChar),
   injectedText: round(injectedChars(post) * tokPerTextChar),
 }
