@@ -4,9 +4,10 @@
 //
 //   node bench/evaluate-prune.mjs <session-id> [boundary-number, 1 = first]
 //
-// Prints one JSON report: tokens before and after, what each kind of content weighed, what went
-// missing that the plugin never meant to remove, what the agent fetched again, how the context
-// grew back, and what the rewrite cost. docs/evaluations/ holds the reports written from it.
+// Prints one JSON report: tokens before and after, what each kind of content weighed, what was
+// shortened (results, and from v0.3 notices and briefs), what went missing that the plugin never
+// meant to remove, what the agent fetched again, how the context grew back, and what the rewrite
+// cost. docs/evaluations/ holds the reports written from it.
 //
 // Two views of the conversation are used, because neither is complete alone:
 //   - rows: the transcript rows. Before the prune every row counts (parallel tool results sit off
@@ -40,6 +41,13 @@ const resultText = (b) => (typeof b.content === 'string' ? b.content : (b.conten
 const resultImages = (b) => (Array.isArray(b.content) ? b.content.filter((x) => x.type === 'image') : [])
 const renderedChars = (r) => (Array.isArray(r.rendered) ? r.rendered : []).reduce((a, x) => a + (typeof x.content === 'string' ? x.content.length : JSON.stringify(x.content ?? '').length), 0)
 const isSkillBody = (t) => /^Base directory for this skill:/.test(t)
+// A notice from a background task that arrived as a user row, and what the plugin leaves of one.
+const isNotice = (t) => /^\s*<task-notification>\s*<task-id>/.test(t)
+const isShortenedNotice = (t) => t.startsWith(`${NOTE} a background task reported here`)
+// Tools that start a subagent: the `prompt` they are passed is its brief.
+const BRIEF_TOOLS = new Set(['Agent', 'Task'])
+const LONG = 1500
+const stable = (x) => (Array.isArray(x) ? `[${x.map(stable).join(',')}]` : x && typeof x === 'object' ? `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${stable(x[k])}`).join(',')}}` : JSON.stringify(x) ?? 'null')
 const conv = (r) => r.uuid && !r.isSidechain && (r.type === 'user' || r.type === 'assistant' || r.type === 'attachment')
 const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase()
 const round = (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d
@@ -82,8 +90,11 @@ function measure(list) {
     prompts: 0, promptChars: 0, assistantTextChars: 0, toolCalls: 0, toolInputChars: 0,
     results: 0, resultChars: 0, imageResults: 0, images: 0, thinkingBlocks: 0,
     skillBodies: 0, skillBodyChars: 0, otherMetaChars: 0, attachments: {},
+    notices: 0, noticeChars: 0, noticesShortened: 0, briefs: 0, briefChars: 0, briefsShortened: 0, thinkingSignatureChars: 0,
   }
   const results = new Map()
+  const inputs = new Map()
+  const noticeTexts = []
   const seenUse = new Set()
   for (const r of list) {
     if (r.type === 'attachment') {
@@ -97,6 +108,8 @@ function measure(list) {
       if (b.type === 'text') {
         if (r.type === 'assistant') c.assistantTextChars += b.text.length
         else if (isSkillBody(b.text)) { c.skillBodies += b.text.split(/(?:^|\n)Base directory for this skill:/).length - 1; c.skillBodyChars += b.text.length }
+        // Not a prompt: the words are the task's, and v0.3 shortens the old long ones.
+        else if (isNotice(b.text) || isShortenedNotice(b.text)) { c.notices++; c.noticeChars += b.text.length; if (isShortenedNotice(b.text)) c.noticesShortened++; noticeTexts.push(b.text) }
         else if (r.isMeta) c.otherMetaChars += b.text.length
         else { c.prompts++; c.promptChars += b.text.length }
       } else if (b.type === 'tool_use') {
@@ -104,6 +117,8 @@ function measure(list) {
         seenUse.add(b.id)
         c.toolCalls++
         c.toolInputChars += JSON.stringify(b.input ?? {}).length
+        inputs.set(b.id, { tool: b.name, input: b.input ?? {} })
+        if (BRIEF_TOOLS.has(b.name) && typeof b.input?.prompt === 'string') { c.briefs++; c.briefChars += b.input.prompt.length; if (b.input.prompt.includes(NOTE)) c.briefsShortened++ }
       } else if (b.type === 'tool_result') {
         if (results.has(b.tool_use_id)) continue
         const text = resultText(b)
@@ -113,10 +128,10 @@ function measure(list) {
         c.resultChars += text.length
         if (images.length) c.imageResults++
         c.images += images.length
-      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') c.thinkingBlocks++
+      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') { c.thinkingBlocks++; c.thinkingSignatureChars += (b.signature ?? b.data ?? '').length }
     }
   }
-  return { totals: c, results }
+  return { totals: c, results, inputs, noticeTexts }
 }
 const pre = measure(preRows)
 const post = measure(postRows)
@@ -144,6 +159,35 @@ for (const it of items) {
   f.charsBefore += it.before.length
   f.charsAfter += it.fate === 'placeholder' ? MISSING.length + 2 : it.after.length
   f.byTool[it.tool] = (f.byTool[it.tool] ?? 0) + 1
+}
+
+// ---- What v0.3 shortens besides results: old notices that are user rows, and old briefs to
+// subagents. Every other tool input has to come out of a prune as it went in.
+const shortened = {
+  notices: { before: pre.totals.notices, whole: 0, shortened: 0, gone: 0, charsBefore: pre.totals.noticeChars, charsAfter: post.totals.noticeChars, longLeftWhole: 0 },
+  briefs: { before: pre.totals.briefs, shortened: 0, charsBefore: pre.totals.briefChars, charsAfter: post.totals.briefChars, longLeftWhole: 0, otherFieldsChanged: 0 },
+  otherInputsChanged: {}, callsGone: 0,
+}
+{
+  const wholeAfter = new Set(post.noticeTexts)
+  const shortAfter = post.noticeTexts.filter(isShortenedNotice)
+  for (const t of pre.noticeTexts) {
+    // A shortened notice keeps the start of the report, or of the summary when there is none.
+    const mark = ((t.match(/<result>([\s\S]*?)(<\/result>|$)/)?.[1] ?? '').trimStart() || (t.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '').trim()).slice(0, 80)
+    if (wholeAfter.has(t)) { shortened.notices.whole++; if (t.length >= LONG && !isShortenedNotice(t)) shortened.notices.longLeftWhole++ }
+    else if (mark && shortAfter.some((x) => x.includes(mark))) shortened.notices.shortened++
+    else shortened.notices.gone++
+  }
+  for (const [toolId, before] of pre.inputs) {
+    const after = post.inputs.get(toolId)
+    if (!after) { shortened.callsGone++; continue }
+    const brief = BRIEF_TOOLS.has(before.tool) && typeof before.input.prompt === 'string'
+    if (stable(before.input) === stable(after.input)) { if (brief && before.input.prompt.length >= LONG && !before.input.prompt.includes(NOTE)) shortened.briefs.longLeftWhole++; continue }
+    const cut = brief && typeof after.input.prompt === 'string' && after.input.prompt.includes(NOTE) && after.input.prompt.length < before.input.prompt.length
+    if (!cut) { shortened.otherInputsChanged[before.tool] = (shortened.otherInputsChanged[before.tool] ?? 0) + 1; continue }
+    shortened.briefs.shortened++
+    if (stable({ ...before.input, prompt: '' }) !== stable({ ...after.input, prompt: '' })) shortened.briefs.otherFieldsChanged++
+  }
 }
 
 // ---- Token weights, fitted on this session: the growth of the context from one call to the
@@ -228,6 +272,8 @@ const parts = {
   images: round(imageTokens(imagesOf(pre)) - imageTokens(imagesOf(post))),
   thinking: round(thinkPre * thinkWeight),
   skillBodies: round((pre.totals.skillBodyChars - post.totals.skillBodyChars) * tokPerTextChar),
+  notices: round((pre.totals.noticeChars - post.totals.noticeChars) * tokPerTextChar),
+  briefs: round((pre.totals.briefChars - post.totals.briefChars) * tokPerTextChar),
   attachments: round(attCharsRemoved * tokPerTextChar),
   toolsUnloaded: 0,
   promptsAdded: -round((post.totals.promptChars + post.totals.otherMetaChars - pre.totals.promptChars - pre.totals.otherMetaChars) * tokPerTextChar),
@@ -380,6 +426,13 @@ const seen = {
   imagesRemoved: (byFate['image-removed']?.results ?? 0) + (byFate['emptied-and-called-an-image']?.results ?? 0),
   hookEstimateOfShare: round(shortenedChars / 2.2 / lastPre.ctx, 3),
 }
+// From v0.3 the hook's estimate also counts the thinking that is dropped, sized from the
+// signatures, and what is cut from notices and briefs. Rebuilt here with the plugin's constants.
+{
+  const textChars = shortened.notices.charsBefore - shortened.notices.charsAfter + shortened.briefs.charsBefore - shortened.briefs.charsAfter
+  const tokens = Math.round(shortenedChars / 2.2 + textChars / 2.5) + Math.round(pre.totals.thinkingSignatureChars / 4.45)
+  seen.hookEstimateWithThinkingAndText = { tokens, share: round(tokens / lastPre.ctx, 3), signatureCharsPerThinkingToken: thinkPre ? round(pre.totals.thinkingSignatureChars / thinkPre, 2) : null }
+}
 
 const strip = (m) => m.totals
 console.log(JSON.stringify({
@@ -387,6 +440,7 @@ console.log(JSON.stringify({
   tokens: { before: lastPre.ctx, after: firstPost.ctx, freed, share: round(freed / lastPre.ctx, 3), last: lastCall.ctx, callsBefore: preCalls.length, callsAfter: postCalls.length },
   content: { before: strip(pre), after: strip(post) },
   results: byFate,
+  shortened,
   placeholders: placeholders.map((t) => ({ tool: uses.get(t)?.tool, chars: pre.results.get(t)?.text.length })),
   lost: {
     skillBodies: { before: pre.totals.skillBodies, after: post.totals.skillBodies, chars: pre.totals.skillBodyChars },
