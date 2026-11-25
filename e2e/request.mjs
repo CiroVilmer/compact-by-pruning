@@ -48,6 +48,8 @@ console.log(JSON.stringify({
   shortenedNotices: all.filter((b) => b.type === 'text' && b.text.includes('[compact-by-pruning: a background task reported here')).length,
   briefs: calls.filter((c) => typeof c.input?.prompt === 'string').length,
   shortenedBriefs: calls.filter((c) => typeof c.input?.prompt === 'string' && c.input.prompt.includes('characters of this brief were removed')).length,
+  fileBodies: calls.filter((c) => c.name === 'Write' && typeof c.input?.content === 'string').length,
+  shortenedFileBodies: calls.filter((c) => c.name === 'Write' && typeof c.input?.content === 'string' && c.input.content.includes('characters of this file body were removed')).length,
   shortened: results.filter((r) => textOf(r).includes('[compact-by-pruning:')).length,
   images: results.reduce((n, r) => n + inside(r).filter((x) => x.type === 'image').length, 0),
   toolReferences: results.reduce((n, r) => n + inside(r).filter((x) => x.type === 'tool_reference').length, 0),

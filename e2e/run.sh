@@ -6,13 +6,15 @@
 #
 # A base session loads a skill with the Skill tool and again as a slash command, loads a tool
 # with ToolSearch, gets a notice from a background command while another tool runs, sends a
-# subagent a brief and gets its report, and reads six files of random records and one image, every
-# batch as parallel calls, then solves a puzzle. It is forked from that same state and each fork is compacted
+# subagent a brief and gets its report, writes a plan to a prose file, and reads six files of
+# random records and one image, every batch as parallel calls, then solves a puzzle. It is forked from that same state and each fork is compacted
 # differently:
 #   small   pruned with a 4-message tail, the default settings;
 #   pair    the same, every call handed back in its own message instead of in its batch;
 #   cuts    the same as small with the size limit lowered, so that the brief to the subagent
-#           and its notice, both short here, are old and large enough to be shortened;
+#           and its notice, both short here, are old and large enough to be shortened, and with
+#           file bodies asked for, so that the plan it wrote is shortened too; it is then asked
+#           for a sentence of that plan, which it has to read from the file;
 #   wide    pruned with a 12-message tail that holds calls, results and the image;
 #   guard   the wide tail without permission to lose its image: the prune must refuse;
 #   native  compacted by the built-in summary, for comparison.
@@ -37,7 +39,7 @@ ask() { # ask <label> <session args...> -- <prompt>
   local args=(); while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
   # The probe writes the conversation as it stands before this prompt: after a prune, the pruned one.
   PROBE_OUT="$work/$label.request.json" MSYS_NO_PATHCONV=1 claude -p "$*" "${args[@]}" --plugin-dir "$here/probe" --model sonnet --effort high \
-    --allowedTools Read Skill ToolSearch Bash Agent --output-format json --debug-file "$work/$label.log" < /dev/null > "$label.json"
+    --allowedTools Read Write Skill ToolSearch Bash Agent --output-format json --debug-file "$work/$label.log" < /dev/null > "$label.json"
   node -e "const j=JSON.parse(require('fs').readFileSync('$label.json','utf8')); console.log('$label'.padEnd(15), JSON.stringify({error:j.is_error, calls:j.num_turns, result:String(j.result??'').replace(/\s+/g,' ').slice(0,60)}))"
 }
 ask turn1 -- "In ONE response, call these tools in parallel: Skill with skill 'stop-slop', ToolSearch with query 'select:NotebookEdit', and Read on file-1.txt, file-2.txt and file-3.txt. Then reply with record 7 of each file, nothing else."
@@ -45,6 +47,7 @@ base="$(sid turn1)"
 ask slash --resume "$base" -- "/stop-slop Rewrite in six words: 'It is important to note that we are very excited about this.'"
 ask notice --resume "$base" -- "Do exactly this, in order. 1) With the Bash tool and run_in_background true, run: sleep 3; echo e2e-background-done. 2) Then, in a separate response, run with the Bash tool in the foreground: sleep 12; echo waited. 3) Reply with only OK."
 ask brief --resume "$base" -- "Do exactly this. 1) Call the Agent tool once, with run_in_background true, description 'Echo test', and a prompt of at least twenty full sentences (well over 1,500 characters: spell out the task, the format, what not to do and why) telling the subagent to use no tools and to reply with the word PONG followed by three sentences about why the sky is blue. 2) Reply with only LAUNCHED. If a notice about that agent arrives afterwards, reply with only RECEIVED."
+ask plan --resume "$base" -- "Use the Write tool once to create the file plan.md in the current directory. Its content: a plan for moving a database to a new server, as twenty numbered full sentences, one per line, each naming a different concrete step (well over 1,500 characters in all). Then reply with only WRITTEN."
 ask turn2 --resume "$base" -- "In ONE response, call Read in parallel on file-4.txt, file-5.txt, file-6.txt and pixel.png. Then reply with record 7 of each text file, nothing else."
 ask turn3 --resume "$base" -- "No tools. Six people A to F sit in a row. A is left of B. C is not at either end. D is immediately right of E. F is not next to A. How many arrangements are valid? Check carefully and answer in two lines."
 
@@ -56,12 +59,13 @@ fork() { # fork <label> <VAR=value...>: compact a fork of the base with those se
 }
 fork small COMPACT_BY_PRUNING_KEEP_MESSAGES=4
 fork pair COMPACT_BY_PRUNING_KEEP_MESSAGES=4 COMPACT_BY_PRUNING_CALLS=pair
-fork cuts COMPACT_BY_PRUNING_KEEP_MESSAGES=4 COMPACT_BY_PRUNING_MIN_CHARS=300
+fork cuts COMPACT_BY_PRUNING_KEEP_MESSAGES=4 COMPACT_BY_PRUNING_MIN_CHARS=300 COMPACT_BY_PRUNING_WRITE_BODIES=prose COMPACT_BY_PRUNING_KEEP_BODY_MESSAGES=4
 fork wide COMPACT_BY_PRUNING_KEEP_MESSAGES=12 COMPACT_BY_PRUNING_ALLOW_IMAGE_LOSS=on
 COMPACT_BY_PRUNING_KEEP_MESSAGES=12 ask guard-prune --resume "$base" --fork-session -- "/compact"
 small="$(sid small-prune)"
 ask small-skill --resume "$small" -- "No tools. The stop-slop skill you loaded earlier lists core rules. Quote the bold sentence of rule 1, nothing else. If you no longer have the skill's text, reply only LOST."
 ask small-recall --resume "$small" -- "What is record 40 of file-2.txt? Reply with the record only."
+ask cuts-recall --resume "$(sid cuts-prune)" -- "What is step 17 of the plan you wrote in plan.md? Reply with that sentence only."
 COMPACT_BY_PRUNING_KEEP_MESSAGES=4 ask small-prune2 --resume "$small" -- "/compact"
 ask small-ok2 --resume "$small" -- "Reply with only the word OK."
 unset COMPACT_BY_PRUNING
@@ -91,6 +95,10 @@ echo "--- recall of a record that was cut ---"
 echo "file says:   $(sed -n '40p' file-2.txt)"
 echo "agent said:  $(said small-recall)"
 echo "API calls in that turn (2 or more means it read the file again): $(node -e "console.log(JSON.parse(require('fs').readFileSync('small-recall.json','utf8')).num_turns)")"
+echo "--- recall of a file body that was cut (the cuts fork) ---"
+echo "file says:   $(sed -n '17p' plan.md)"
+echo "agent said:  $(said cuts-recall)"
+echo "API calls in that turn (2 or more means it read the file again): $(node -e "console.log(JSON.parse(require('fs').readFileSync('cuts-recall.json','utf8')).num_turns)")"
 echo "--- saved outputs ---"
 transcript="$(ls "$HOME"/.claude/projects/*/"$small".jsonl | head -1)"
 echo "files in the drawer of the small fork: $(ls "${transcript%.jsonl}/pruned" 2>/dev/null | wc -l)"
