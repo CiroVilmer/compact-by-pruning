@@ -276,6 +276,16 @@ feature('age in API calls (quartile)', [0, 1, 2, 3].map((k) => ageBucket([edges[
 feature('size', ['1.5-3K', '3-6K', '6-12K', '12K+'], (it) => sizeBucket(it.size))
 console.log(`\n| All Write bodies | | ${writes.length} | ${n(wChars)} | ${pct(wUsed.length, writes.length)} | ${pct(wUsed.reduce((s, it) => s + it.chars, 0), wChars)} | |`)
 
+// Prose is the one kind a rule could cut: does anything known at the cut split it further?
+console.log('\nProse files only, split by the other signals\n')
+console.log(header)
+const prose = writes.filter((it) => it.fileKind === 'prose')
+const split = (name, f) => { for (const v of ['yes', 'no']) console.log(row(`${name} | ${v}`, prose.filter((it) => (f(it) ? 'yes' : 'no') === v))) }
+split('older than the median age', (it) => it.age > ageMedian)
+split('edited-after', (it) => it.edited)
+split('scratch location', (it) => it.scratch)
+split('12K characters or more', (it) => it.size >= 12000)
+
 // ---- Non-Write kinds, one row each, cut on their own on top of today's results ----
 console.log('\nOther kinds (each cut on its own)\n')
 console.log('| Kind | Items | Characters cut | Used (items) | Used (characters) | Used, first-owner attribution (items) | Used by later Write / Edit / elsewhere |\n|---|---|---|---|---|---|---|')
