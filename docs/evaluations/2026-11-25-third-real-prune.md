@@ -86,6 +86,45 @@ of those edits were made without reading the file first:
 
 So about a quarter of the saving comes back as files read again, each at the cost of one Read.
 
+## How often the agent used what a cut would remove
+
+`node bench/experiment-inputs.mjs`, on every local session that reaches the trigger and goes on
+for at least 30 API calls. Each kind is cut on top of what the plugin does today. An item counts
+as used when two distinctive lines that only its removed part held appear later in the
+assistant's own output before anything put them back.
+
+| Kind | At 300K: items, used | At 500K: items, used | Characters used, 300K / 500K |
+|---|---|---|---|
+| Tool result, cut today | 994, 7% | 1,406, 4% | 10% / 6% |
+| Write body | 87, 22% | 289, 31% | 30% / 41% |
+| Brief to a subagent | 136, 2% | 354, 2% | 4% / 2% |
+| Long shell command | 75, 1% | 166, 4% | 1% / 4% |
+| Notice from a background task | 84, 0% | 268, 0% | 0% / 0% |
+
+43 sessions at 300K and 35 at 500K.
+
+- Briefs and notices are used less than the results the plugin already cuts. Not one of 268 old
+  notices had a line reused. The measure is blind to paraphrase, which is how prose is reused,
+  so for notices it is weak evidence; what supports it is that the assistant restates what it
+  takes from a report in its own text, and that text is never touched.
+- Write bodies are used four to seven times as often as old results, mostly by a later Write:
+  the agent rewrites a file from its memory of what it wrote before. Cutting them would give
+  back about 40% of the saving as files read again, and an agent that does not read first would
+  rewrite a file from its first 300 characters.
+
+What others found, read through research summaries and not checked against the sources:
+
+- Anthropic's own clearing of old tool uses can clear the inputs too (`clear_tool_inputs`), off
+  by default, with no warning attached. Its documentation treats old file contents as safe to
+  clear once processed.
+- No study isolates cutting an agent's own actions. The Complexity Trap and CORVUS keep them
+  whole; AgentDiet shortens call arguments together with results at no loss in pass rate, but
+  its plain-deletion baseline lost seven points and ran 13% longer.
+- CORVUS reports that an outdated copy of a file left in context misleads edits: the agent edits
+  from the old text, the edit fails, and the run gets longer.
+- The project closest to this one cuts long inputs to a head and a tail. Its own benchmark shows
+  the middle of a written file is then forgotten, in every run.
+
 ## Limits
 
 - Eight calls after the prune: nothing can be said yet about what the agent needed again.
