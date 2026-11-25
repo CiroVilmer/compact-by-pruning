@@ -550,6 +550,73 @@ test('a brief or a notice already shortened is left alone by a later prune', () 
   assert.deepEqual([second.notices.size, second.briefs.size], [0, 0])
 })
 
+test('an old, long message to a subagent is shortened in the call, in every field that holds it', () => {
+  const MSG = big('follow-up')
+  const send = (id: string, text: string) => call(id, 'SendMessage', { to: 'a1', summary: 'next step', message: text, content: text })
+  const messages = [user('q'), send('old', MSG), result('old', 'delivered'), send('short', 'go on'), result('short', 'delivered'), say('ok'), ...tail(6), send('new', MSG), result('new', 'delivered')]
+  const o = { ...opts, keepNewestMessages: 4 }
+  const plan = planPrune(messages, o)
+  assert.deepEqual([...plan.messages.keys()], ['old'], 'not the short one, not the one in the newest messages')
+  const { messages: out, stats } = applyPrune(messages, plan, new Map([[plan.messages.get('old')!.key, '/d/old.message.txt']]), o)
+  const input = (id: string) => out.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === id)!.input
+  const text = input('old').message as string
+  assert.ok(text.startsWith(MSG.slice(0, 300)))
+  assert.match(text, /characters of this message to a subagent were removed/)
+  assert.match(text, /saved at \/d\/old\.message\.txt/)
+  assert.ok(text.length < 700)
+  assert.equal(input('old').content, text, 'the copy the engine keeps of it is shortened too')
+  assert.deepEqual([input('old').to, input('old').summary], ['a1', 'next step'], 'the rest of the call is untouched')
+  assert.equal(input('new').message, MSG)
+  assert.deepEqual([stats.messagesShortened, stats.textCharsRemoved], [1, MSG.length - text.length])
+  const unsaved = applyPrune(messages, plan, new Map(), o)
+  assert.equal(unsaved.messages.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === 'old')!.input.message, MSG)
+  assert.equal(planPrune(out.map((m, k) => ({ ...m, handle: m.handle ?? `again-${k}` })), { ...o, minDropChars: 100 }).messages.size, 0, 'a later prune leaves it alone')
+})
+
+// What the assistant wrote to a file. Cut only when the setting asks for it, and only for prose.
+const DOC = big('plan step')
+const write = (id: string, file: string, content: string) => call(id, 'Write', { file_path: file, content })
+// Ten rows, then one more Write inside the newest ten messages but before the tail of six.
+const written = [
+  user('q'), write('doc', 'docs/plan.md', DOC), result('doc', 'written'), write('code', 'src/a.ts', DOC), result('code', 'written'),
+  write('note', 'notes/todo.txt', 'buy milk'), result('note', 'written'), say('ok'), user('more'), say('sure'),
+  write('fresh', 'docs/next.md', DOC), result('fresh', 'written'), say('done'), ...tail(6),
+]
+const prose: Options = { ...opts, writeBodies: 'prose', keepNewestBodyMessages: 10 }
+
+test('no file body is planned for shortening unless the setting asks for it', () => {
+  assert.equal(planPrune(written, { ...opts, keepNewestBodyMessages: 10 }).bodies.size, 0)
+  assert.equal(planPrune(written, DEFAULTS).bodies.size, 0)
+})
+
+test('with the setting on, only an old, long body of a prose file is planned', () => {
+  assert.deepEqual([...planPrune(written, prose).bodies.keys()], ['doc'], 'not code, not a short file, not one written in the newest messages')
+})
+
+test('a shortened file body keeps its start and says to read the file before changing it', () => {
+  const plan = planPrune(written, prose)
+  const { messages: out, stats } = applyPrune(written, plan, new Map([[plan.bodies.get('doc')!.key, '/d/doc.body.txt']]), prose)
+  const input = (id: string) => out.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === id)!.input
+  const body = input('doc').content as string
+  assert.ok(body.startsWith(DOC.slice(0, 300)))
+  assert.match(body, /characters of this file body were removed/)
+  assert.match(body, /read docs\/plan\.md before changing it/)
+  assert.match(body, /saved at \/d\/doc\.body\.txt/)
+  assert.ok(body.length < 800)
+  assert.equal(input('doc').file_path, 'docs/plan.md')
+  assert.deepEqual([input('code').content, input('fresh').content], [DOC, DOC])
+  assert.deepEqual([stats.bodiesShortened, stats.textCharsRemoved], [1, DOC.length - body.length])
+  const unsaved = applyPrune(written, plan, new Map(), prose)
+  assert.equal(unsaved.messages.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === 'doc')!.input.content, DOC)
+  assert.equal(planPrune(out.map((m, k) => ({ ...m, handle: m.handle ?? `again-${k}` })), { ...prose, minDropChars: 100 }).bodies.size, 0, 'a later prune leaves it alone')
+})
+
+test('the small-documents setting leaves a large document whole', () => {
+  const small: Options = { ...prose, writeBodies: 'prose-small', smallBodyChars: DOC.length }
+  assert.equal(planPrune(written, small).bodies.size, 0)
+  assert.deepEqual([...planPrune(written, { ...small, smallBodyChars: DOC.length + 1 }).bodies.keys()], ['doc'])
+})
+
 test('the request says how much thinking the conversation holds', () => {
   const api: ApiMessage[] = [
     { role: 'user', content: 'q' },

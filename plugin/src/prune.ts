@@ -2,8 +2,10 @@
 // No engine calls here, so it runs under plain Node in the tests and the bench.
 //
 // What it never does: rewrite, reorder or remove what the user typed or what the assistant said.
-// A notice from a background task is a user row, and a brief to a subagent is something the
-// assistant wrote, but neither is one of those: both are shortened when old and large.
+// A notice from a background task is a user row, and a brief or a later message to a subagent is
+// something the assistant wrote, but none is one of those: they are shortened when old and large.
+// The body of a file the assistant wrote stays whole unless a setting asks otherwise, and then
+// only for prose files: the agent rewrites code from what it wrote before.
 //
 // What the engine forces (found in the end-to-end runs, see the design document):
 //   - A message handed back with its `handle` is kept whole; one without is rebuilt from its
@@ -23,9 +25,9 @@
 //     handed back. Anthropic's rule for a client that cuts older turns is the same.
 //   - Rebuilt rows are sent as one message each. A call has to be followed at once by its result.
 //
-// Before the protected tail: large old tool results, notices from background tasks and briefs to
-// subagents are shortened to a head plus a note saying where the rest is. In the tail nothing is
-// shortened.
+// Before the protected tail: large old tool results, notices from background tasks, and briefs
+// and messages to subagents are shortened to a head plus a note saying where the rest is. In the
+// tail nothing is shortened.
 // Everywhere: prompts keep their handles, assistant rows are rebuilt, thinking rows are dropped,
 // duplicate rows removed, each result is sent right after its call, and the calls of one
 // response go back as one message.
@@ -67,6 +69,20 @@ export type Options = {
    * without it.
    */
   calls: 'pair' | 'batch'
+  /**
+   * The bodies of files in old Write calls: `off` leaves every one whole, `prose` shortens the
+   * ones written to prose files, `prose-small` only those under `smallBodyChars`. On real
+   * sessions the agent used one prose body in ten again and never rewrote one from memory;
+   * for code it was up to one in two.
+   */
+  writeBodies: 'off' | 'prose' | 'prose-small'
+  /**
+   * Messages at the end in which no file body is shortened (about fifty API calls): a document
+   * written lately is still being worked from.
+   */
+  keepNewestBodyMessages: number
+  /** With `prose-small`, a body of this size or more stays whole. */
+  smallBodyChars: number
 }
 
 export const DEFAULTS: Options = {
@@ -76,10 +92,23 @@ export const DEFAULTS: Options = {
   headChars: 300,
   keepTools: ['Agent', 'Task'],
   calls: 'batch',
+  writeBodies: 'off',
+  keepNewestBodyMessages: 150,
+  smallBodyChars: 12_000,
 }
 
 /** Tools that start a subagent: the `prompt` they are passed is its brief. */
 const BRIEF_TOOLS = new Set(['Agent', 'Task'])
+/** The fields that hold a message to a running subagent; the engine keeps a copy in the second. */
+const MESSAGE_FIELDS = ['message', 'content'] as const
+/** What the assistant told a subagent after its brief. */
+const messageOf = (use: ToolUse): string | undefined => {
+  if (use.tool !== 'SendMessage') return undefined
+  for (const field of MESSAGE_FIELDS) if (typeof use.input[field] === 'string') return use.input[field] as string
+  return undefined
+}
+/** Files whose body is prose: a plan, a spec, notes. */
+const PROSE_FILE = /\.(md|mdx|txt)$/i
 /** How every note this plugin leaves in a conversation begins. */
 const NOTE = '[compact-by-pruning:'
 /**
@@ -103,6 +132,10 @@ export type Plan = {
   notices: Map<number, Cut>
   /** Briefs to subagents to shorten, by the tool_use_id of the call that sent them. */
   briefs: Map<string, Cut>
+  /** Later messages to subagents to shorten, by the tool_use_id of the call that sent them. */
+  messages: Map<string, Cut>
+  /** Bodies of prose files to shorten, by the tool_use_id of the Write that held them. */
+  bodies: Map<string, Cut & { file: string }>
 }
 export type Stats = {
   messagesBefore: number
@@ -120,7 +153,9 @@ export type Stats = {
   injectedChars: number
   noticesShortened: number
   briefsShortened: number
-  /** Characters removed from notices and briefs; `charsRemoved` counts tool results. */
+  messagesShortened: number
+  bodiesShortened: number
+  /** Characters removed from notices and from what tools were passed; `charsRemoved` counts tool results. */
   textCharsRemoved: number
 }
 
@@ -331,7 +366,27 @@ export function planPrune(messages: readonly Message[], options: Options = DEFAU
     if (index >= tail || !BRIEF_TOOLS.has(use.tool) || typeof brief !== 'string') continue
     if (brief.length >= options.minDropChars && !brief.includes(NOTE)) briefs.set(use.tool_use_id, { key: `${use.tool_use_id}.brief`, text: brief })
   }
-  return { tail, truncations, notices, briefs }
+  // Old messages to subagents: the same kind of text as a brief, and no line of one was used
+  // again on real sessions.
+  const sent = new Map<string, Cut>()
+  for (const { index, use } of calls) {
+    const text = messageOf(use)
+    if (index >= tail || text === undefined) continue
+    if (text.length >= options.minDropChars && !text.includes(NOTE)) sent.set(use.tool_use_id, { key: `${use.tool_use_id}.message`, text })
+  }
+  // File bodies, only when asked for and only prose. The file is on disk, so the note sends the
+  // agent there. Code stays: its body is often what the agent rewrites the file from.
+  const bodies = new Map<string, Cut & { file: string }>()
+  const bodyTail = Math.min(tail, messages.length - options.keepNewestBodyMessages)
+  if (options.writeBodies !== 'off') for (const { index, use } of calls) {
+    const body = use.input.content
+    const file = use.input.file_path
+    if (index >= bodyTail || use.tool !== 'Write' || typeof body !== 'string' || typeof file !== 'string' || !PROSE_FILE.test(file)) continue
+    if (body.length < options.minDropChars || body.includes(NOTE)) continue
+    if (options.writeBodies === 'prose-small' && body.length >= options.smallBodyChars) continue
+    bodies.set(use.tool_use_id, { key: `${use.tool_use_id}.body`, text: body, file })
+  }
+  return { tail, truncations, notices, briefs, messages: sent, bodies }
 }
 
 /** Characters of a notice's summary that stay in its shortened form. */
@@ -350,6 +405,19 @@ export function shortenedNotice(text: string, savedAt: string, headChars: number
 /** What a shortened brief reads as: its start, then where the rest went. */
 export function shortenedBrief(text: string, savedAt: string, headChars: number): string {
   return `${text.slice(0, headChars)}\n${NOTE} ${text.length - headChars} of ${text.length} characters of this brief were removed to free context. The full brief is saved at ${savedAt}.]`
+}
+
+/** What a shortened message to a subagent reads as: its start, then where the rest went. */
+export function shortenedMessage(text: string, savedAt: string, headChars: number): string {
+  return `${text.slice(0, headChars)}\n${NOTE} ${text.length - headChars} of ${text.length} characters of this message to a subagent were removed to free context. The full message is saved at ${savedAt}.]`
+}
+
+/**
+ * What a shortened file body reads as. The body is what was written at that moment and the file
+ * may have changed since, so the note sends the agent to the file, not to the saved copy.
+ */
+export function shortenedBody(text: string, file: string, savedAt: string, headChars: number): string {
+  return `${text.slice(0, headChars)}\n${NOTE} ${text.length - headChars} of ${text.length} characters of this file body were removed to free context. It is what was written then, not what the file holds now: read ${file} before changing it. The body as written is saved at ${savedAt}.]`
 }
 
 /** What a shortened result reads as: its start, then where the rest went. */
@@ -398,6 +466,8 @@ export function applyPrune(
     injectedChars: 0,
     noticesShortened: 0,
     briefsShortened: 0,
+    messagesShortened: 0,
+    bodiesShortened: 0,
     textCharsRemoved: 0,
   }
   const replacement = new Map<string, string>()
@@ -414,18 +484,25 @@ export function applyPrune(
     stats.charsRemoved += t.text.length - text.length
   }
 
-  const briefs = new Map<string, string>()
-  for (const [id, cut] of plan.briefs ?? []) {
-    const savedAt = saved.get(cut.key)
-    const text = savedAt ? shortenedBrief(cut.text, savedAt, options.headChars) : cut.text
-    if (text.length >= cut.text.length) continue
-    briefs.set(id, text)
-    stats.briefsShortened++
-    stats.textCharsRemoved += cut.text.length - text.length
-  }
-
   const uses = new Map<string, ToolUse>()
   for (const m of messages) for (const t of m.toolUses) if (!uses.has(t.tool_use_id)) uses.set(t.tool_use_id, t)
+
+  // What changes in what a tool was passed: the fields to replace, by the call's tool_use_id.
+  // Nothing is shortened unless its full text was saved first.
+  const edits = new Map<string, Record<string, string>>()
+  const cutInput = (id: string, cut: Cut, fields: readonly string[], write: (savedAt: string) => string): boolean => {
+    const savedAt = saved.get(cut.key)
+    const text = savedAt ? write(savedAt) : cut.text
+    if (text.length >= cut.text.length) return false
+    // Every field that holds this very text: the engine keeps a second copy of some.
+    const input = uses.get(id)?.input ?? {}
+    edits.set(id, Object.fromEntries(fields.filter((field) => input[field] === cut.text).map((field) => [field, text])))
+    stats.textCharsRemoved += cut.text.length - text.length
+    return true
+  }
+  for (const [id, cut] of plan.briefs ?? []) if (cutInput(id, cut, ['prompt'], (at) => shortenedBrief(cut.text, at, options.headChars))) stats.briefsShortened++
+  for (const [id, cut] of plan.messages ?? []) if (cutInput(id, cut, MESSAGE_FIELDS, (at) => shortenedMessage(cut.text, at, options.headChars))) stats.messagesShortened++
+  for (const [id, cut] of plan.bodies ?? []) if (cutInput(id, cut, ['content'], (at) => shortenedBody(cut.text, cut.file, at, options.headChars))) stats.bodiesShortened++
 
   // Where each result first appears, and how many results of each row are still to be sent: a
   // result is sent right after its call, and the text of its row rides with the row's last one.
@@ -548,7 +625,7 @@ export function applyPrune(
     const toolUses = m.toolUses.map((t) => ({
       tool_use_id: t.tool_use_id,
       tool: t.tool,
-      input: briefs.has(t.tool_use_id) ? { ...t.input, prompt: briefs.get(t.tool_use_id)! } : t.input,
+      input: edits.has(t.tool_use_id) ? { ...t.input, ...edits.get(t.tool_use_id)! } : t.input,
       ...(replacement.has(t.tool_use_id) ? { text: replacement.get(t.tool_use_id)! } : t.text === undefined ? {} : { text: t.text }),
       ...(t.isError ? { isError: true as const } : {}),
     }))
