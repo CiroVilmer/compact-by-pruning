@@ -125,8 +125,33 @@ What others found, read through research summaries and not checked against the s
 - The project closest to this one cuts long inputs to a head and a tail. Its own benchmark shows
   the middle of a written file is then forgotten, in every run.
 
+## Fifty-three calls later
+
+The session went on. Measured again the same way, state as of 14:57 UTC.
+
+- **Nothing the prune cut was fetched again.** 45 results were shortened. In 74 tool calls
+  afterwards no file behind one of them was read again, no shortened command was run again, no
+  saved copy was opened, and no line that only a removed part held came back in a later result.
+- **One tool had to be loaded again.** The prune unloaded two tools that a search had loaded;
+  the agent searched for one of them again and then used it.
+- One skill whose body was kept was called again. That says nothing about the prune: the skill
+  is one an agent calls at the start of each new piece of work.
+- **The context is back above where it started**: 876,493 tokens against 831,270 before the
+  prune. It grew 274,483 tokens in 53 calls, 5,179 a call against 3,584 before. About 98,000 of
+  that is the assistant's own text and tool calls, 80,000 is injected text, mostly the notices
+  of ten new subagents, 45,000 is tool results, 42,000 is thinking and 7,000 is images.
+- Over those calls the prune saved 1,673,602 input-token units, the cold cache included.
+
+On an orchestrating session, then, a prune of 28% bought about fifty calls, and most of what
+grew back is what v0.2 does not touch. Counted on the conversation as it stands, not run: a
+v0.3 prune now would shorten 47 notices (355,000 characters) and 41 briefs (153,000), about
+180,000 of the 270,000 tokens it would free, 31%.
+
+The v0.3 estimate, rebuilt from the plugin's constants on the state before this prune, is
+26.0% against the 27.6% freed. The estimate of the code that ran was 10.7%.
+
 ## Limits
 
-- Eight calls after the prune: nothing can be said yet about what the agent needed again.
+- Not checked: whether the agent reopened a conclusion whose reasoning went with the thinking.
 - The savings in the last section are counted, not run: no prune has cut a tool input or a
   notice. Whether the engine accepts a rebuilt call with a shortened input is not known.
