@@ -111,5 +111,5 @@ not touch.
 
 - 20 calls after the prune is a short look. Whether the work suffered is not measured.
 - What the person saw is not in the transcript: the debug line of the hook is not stored there.
-- The fix for the reports is verified on a scratch session and by unit tests, not yet end to
-  end with the plugin seated, and not on a real session.
+- The fix for the reports is verified by unit tests, on a scratch session and, since
+  2026-11-25, end to end with the plugin seated. It has not yet run on a real session.

@@ -703,6 +703,11 @@ rebuilt result, a blank line before each, which on the probe's session reproduce
 result character for character. `splitInjected` tells a tool's output from what rides on it, so
 a later prune sizes, saves and shortens the output alone.
 
+Seated and run end to end on 2026-11-25, with a turn in which a background command reports while
+another tool runs: the notice is in the request before the prune and after it in all three
+forks, once, and still once after a second prune. The result that carries it is the same,
+character for character, before and after.
+
 ### Open
 
 - Not checked in a real interactive session: a prune followed by a resume, a notice or a typed
