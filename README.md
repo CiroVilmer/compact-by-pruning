@@ -1,15 +1,20 @@
 # compact-by-pruning
 
 A Claude Code plugin that answers a compaction with the same conversation, pruned instead of
-summarised. Every word you wrote and every word the assistant wrote stays, in place and in
-order. What goes:
+summarised. Every word you wrote and every word the assistant said to you stays, in place and
+in order. What goes:
 
 - thinking, all of it;
 - the body of old, large tool results, cut to its first 300 characters plus a note that says the
-  output is incomplete and where the rest is. The full text is saved to disk first.
+  output is incomplete and where the rest is;
+- old, large notices from background tasks and subagents, and old, long briefs the assistant
+  sent to subagents, cut the same way.
 
-What it carries across, because the engine would not: the body of every loaded skill, reports
-from background tasks and subagents, and anything you typed while the agent was working.
+The full text of everything it cuts is saved to disk first.
+
+What it carries across, because the engine would not: the body of every loaded skill, the
+recent reports from background tasks and subagents, and anything you typed while the agent was
+working.
 
 The built-in compaction replaces the conversation with a summary written by a model. A summary
 is a guess at what will matter later. This plugin removes only what can be fetched again or what
@@ -18,11 +23,10 @@ the API would not accept back, and leaves a note wherever it removed something.
 ## Status
 
 Early, and used by one person. It is unit-tested, checked against real transcripts and run end
-to end on scratch sessions (`e2e/run.sh`). It has run on two real long sessions and freed 43%
-and 46% of the context. Both are measured in [docs/evaluations/](docs/evaluations/), faults
-included: the first showed four, and the second showed that one of them, reports from
-subagents, was only half fixed. That last fix passes the end-to-end test and has not yet run
-on a real session.
+to end on scratch sessions (`e2e/run.sh`). It has run on three real long sessions and freed
+43%, 46% and 28% of the context. All three are measured in [docs/evaluations/](docs/evaluations/),
+faults included. The third, an orchestrating session, is why notices and briefs are now
+shortened; that change has not yet run on a real session.
 
 Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
 compaction (`session.compact`), which is a young API: a new Claude Code version can break it.
@@ -40,8 +44,12 @@ compaction (`session.compact`), which is a young API: a new Claude Code version 
   prompt cache and all the thinking the model had kept, so it pays to prune rarely and a lot.
 - At the context limit (an automatic compaction) it prunes, and falls back to the built-in
   summary only if pruning is not enough there. That path has never run.
-- Never shortened: results in the newest 30 messages, the newest 100,000 characters of tool
-  output, results under 1,500 characters, failed calls, and subagent reports.
+- Never shortened: anything in the newest 30 messages, the newest 100,000 characters of tool
+  output, anything under 1,500 characters, failed calls, and what a subagent returned as the
+  result of its call.
+- Of what the assistant passed to its tools, only briefs to subagents are shortened. A file body
+  passed to Write is often the only copy of that file left in context, and on real sessions the
+  agent went back to one in three of them.
 - Calls the model made together go back as one message with their results in the next, as the
   request had them.
 - An image inside a tool result does not survive a prune: the engine only lets a rebuilt tool
@@ -126,7 +134,7 @@ All read from the session's environment.
 | `COMPACT_BY_PRUNING_ALLOW_IMAGE_LOSS=on` | Prunes even when the newest messages hold images |
 | `COMPACT_BY_PRUNING_ALLOW_INJECTED_LOSS=on` | Prunes even when the request cannot be read |
 | `COMPACT_BY_PRUNING_CALLS=pair` | Hands every call back in its own message instead of in its batch |
-| `COMPACT_BY_PRUNING_KEEP_MESSAGES`, `_PROTECT_CHARS`, `_MIN_REDUCTION` | The tail, the protected output and the 10% floor; for tests on short sessions |
+| `COMPACT_BY_PRUNING_KEEP_MESSAGES`, `_PROTECT_CHARS`, `_MIN_CHARS`, `_MIN_REDUCTION` | The tail, the protected output, the smallest text worth shortening and the 10% floor; for tests on short sessions |
 
 ## Repository layout
 

@@ -720,6 +720,82 @@ character for character, before and after.
   first real prune, 50% after the second) and the plugin does not touch them. The 26 edits after that prune worked
   without reading the files again because the Write bodies were still there.
 
+## Implementation v0.3 (2026-11-25): notices, briefs and a floor that counts thinking
+
+The third real session (`docs/evaluations/2026-11-25-third-real-prune.md`) was an orchestrating
+one: 38 subagents, no images. The prune freed 27.6% where the first two had freed 43% and 46%.
+What it left was 39% tool call inputs and 16% notices from subagents, neither of which v0.2
+touched.
+
+### What changed
+
+1. **Old notices from background tasks are shortened.** A task that ends between turns reports
+   as a user row that begins `<task-notification>`. The words are the task's, not the user's.
+   Before the tail, one over 1,500 characters becomes a note that says whose words it held,
+   quotes the task's summary and the first 300 characters of its report, and names the saved
+   copy. It is handed back as a built user message; the row it replaces had a handle.
+2. **Old briefs to subagents are shortened.** The `prompt` passed to the Agent or Task tool,
+   before the tail and over 1,500 characters, keeps its first 300 and gets the same kind of
+   note. Nothing else of the call changes, and no other tool's input is touched.
+3. **The floor counts thinking.** The hook sized only the results it shortened and came within a
+   point of refusing the third session's prune (10.7% estimated, 27.6% freed). Thinking cannot be
+   read, but its signature grows with it: 4.35, 4.45 and 4.53 characters per billed token on the
+   three sessions. The estimate now adds the signatures of every thinking block, divided by
+   4.45, and what is cut from notices and briefs.
+
+Neither a notice nor a brief is shortened unless its full text was saved first.
+
+### Why these and not the rest
+
+`bench/experiment-inputs.mjs` cuts each kind on top of today's cut of old results, on every
+local session that reaches the trigger and runs for 30 more API calls, and counts the items
+whose removed lines the assistant used afterwards.
+
+| Kind | Used later, at 300K / 500K |
+|---|---|
+| Tool result, already cut | 7% / 4% |
+| Write body | 22% / 31% |
+| Brief to a subagent | 2% / 2% |
+| Long shell command | 1% / 4% |
+| Notice from a background task | 0% / 0% |
+
+- *Notices and briefs*: used less than what is already cut. Chosen.
+- *Write bodies*: the agent goes back to one in three, mostly to rewrite the file from what it
+  wrote before. With old Read results already cut, a Write body is often the only copy of the
+  file in context. Rejected. Cutting only the bodies a later Write replaced would be safe, and
+  is small: none to 44,000 characters a session.
+- *Long shell commands*: they are the record of what ran, and they are small. Left alone.
+- *Skill bodies*: 6% of what the third prune left. Left alone by decision: a loaded skill is
+  what the user asked never to lose, and the first real session showed an agent does not notice
+  when one is gone.
+
+The measure sees only lines reused word for word, so for notices, which are prose, it is weak.
+What supports it is how an agent works: what it takes from a report it restates in its own
+text, and that text is never touched.
+
+Outside evidence, read through research summaries: Anthropic's own clearing of old tool uses can
+clear inputs too, off by default and with no warning attached; no study isolates the effect of
+cutting an agent's own actions; AgentDiet shortens call arguments together with results at no
+loss in pass rate while its plain-deletion baseline lost seven points; and the project closest
+to this one cuts long inputs and reports that the middle of a written file is then forgotten.
+
+### Checked so far
+
+- 45 unit tests, each new one seen failing first.
+- The plugin's own code over real sessions: all invariants hold on 44 sessions at 300K and 39 at
+  500K, now including that only planned notices are shortened and that no tool input changes
+  but a planned brief. Median freed 31.2% and 39.2%; notices and briefs add 0.7 and 2.7 points
+  at the median and up to 24.9 on an orchestrating session. The hook's own estimate is now
+  within two points of the bench's.
+
+### Open
+
+- Whether the engine accepts a rebuilt call whose input was shortened: the end-to-end test has a
+  subagent turn and a fork for it, and needs the plugin seated.
+- A running session keeps the plugin code it loaded when it started. The third session was
+  pruned by the code from before the fix for notices inside results, and lost four reports. A
+  session has to be started again after a seating.
+
 ## Verification before building
 
 1. Done, see the spike result of 2026-11-19 above.
