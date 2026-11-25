@@ -788,10 +788,22 @@ to this one cuts long inputs and reports that the middle of a written file is th
   at the median and up to 24.9 on an orchestrating session. The hook's own estimate is now
   within two points of the bench's.
 
+- Seated and run end to end on 2026-11-25, on a scratch session of about 114,000 tokens with a
+  turn that sends a subagent a brief of 2,261 characters in the background and gets its notice
+  as a user row. The engine accepts a rebuilt call whose input was shortened: in every pruned
+  fork the brief is 584 characters in the next request, the other fields of the call are as
+  they were, and the model answers. With the size limit lowered the notice is replaced by its
+  note, sent as a user message. No result sent as missing, no reply twice, no thinking, both
+  skill bodies in place; a second prune shortens nothing twice.
+- One thing to watch, seen twice in eight one-word turns after a prune in those runs: asked only
+  to reply OK, the model added a correction to the puzzle it had answered before the prune. Its
+  reasoning for that answer was gone with the thinking. The forks compacted by the built-in
+  summary did not do it. Two cases are not a finding, and the puzzle's answer did vary between
+  runs, but it is what the literature describes: a conclusion whose reasoning is no longer in
+  context gets worked out again.
+
 ### Open
 
-- Whether the engine accepts a rebuilt call whose input was shortened: the end-to-end test has a
-  subagent turn and a fork for it, and needs the plugin seated.
 - A running session keeps the plugin code it loaded when it started. The third session was
   pruned by the code from before the fix for notices inside results, and lost four reports. A
   session has to be started again after a seating.

@@ -26,7 +26,7 @@ Early, and used by one person. It is unit-tested, checked against real transcrip
 to end on scratch sessions (`e2e/run.sh`). It has run on three real long sessions and freed
 43%, 46% and 28% of the context. All three are measured in [docs/evaluations/](docs/evaluations/),
 faults included. The third, an orchestrating session, is why notices and briefs are now
-shortened; that change has not yet run on a real session.
+shortened; that change passes the end-to-end test and has not yet run on a real session.
 
 Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
 compaction (`session.compact`), which is a young API: a new Claude Code version can break it.
