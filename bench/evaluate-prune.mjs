@@ -197,8 +197,10 @@ function fit(data, features) {
   const ssRes = X.reduce((s, x, r) => s + (y[r] - x.reduce((t, v, i) => t + v * beta[i], 0)) ** 2, 0)
   return { intercept: beta[0], ...Object.fromEntries(features.map((f, i) => [f, beta[i + 1]])), r2: 1 - ssRes / ssTot, n: data.length }
 }
-const weights = fit(steps, ['think', 'visible', 'resultChars', 'megapixels', 'unsizedImages', 'textChars'])
-const weightsByCount = fit(steps, ['think', 'visible', 'resultChars', 'images', 'textChars'])
+// A kind of content the session never had cannot be weighed: a column of zeros has no fit.
+const present = (features) => features.filter((f) => steps.some((s) => s[f] !== 0))
+const weights = fit(steps, present(['think', 'visible', 'resultChars', 'megapixels', 'unsizedImages', 'textChars']))
+const weightsByCount = fit(steps, present(['think', 'visible', 'resultChars', 'images', 'textChars']))
 // The cleanest reading of one image: a step that added images and almost nothing else.
 const imageOnly = steps.filter((s) => s.images > 0 && s.resultChars < 400 && s.textChars < 400).map((s) => (s.delta - s.visible - s.think * (weights?.think ?? 1)) / s.images)
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null }
