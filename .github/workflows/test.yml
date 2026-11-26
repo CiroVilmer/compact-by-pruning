@@ -20,7 +20,9 @@ jobs:
         with:
           node-version: 24
       # No install step: the project has no dependencies.
-      - name: Unit tests of the pruning rules
-        run: node --test tests/prune.test.ts
+      - name: Unit tests of the pruning rules and of the report
+        run: node --test tests/prune.test.ts tests/report.test.ts
+      - name: The hooks module against a stand-in for the engine
+        run: node --import ./tests/resolve-ts.mjs --test tests/hook.test.ts
       - name: Self-test of the bench
         run: node bench/selftest.mjs
