@@ -617,6 +617,28 @@ test('the small-documents setting leaves a large document whole', () => {
   assert.deepEqual([...planPrune(written, { ...small, smallBodyChars: DOC.length + 1 }).bodies.keys()], ['doc'])
 })
 
+test('what is removed from each kind of text is counted apart', () => {
+  const BRIEF = big('brief')
+  const MSG = big('follow-up')
+  const messages = [
+    user('q'), notice('a1', REPORT_BODY), say('noted'),
+    call('ag', 'Agent', { prompt: BRIEF }), result('ag', 'done'),
+    call('sm', 'SendMessage', { to: 'a1', message: MSG }), result('sm', 'delivered'),
+    write('doc', 'docs/plan.md', DOC), result('doc', 'written'), say('ok'), ...tail(6),
+  ]
+  const o: Options = { ...opts, writeBodies: 'prose', keepNewestBodyMessages: 6 }
+  const plan = planPrune(messages, o)
+  const saved = new Map([...plan.notices.values(), ...plan.briefs.values(), ...plan.messages.values(), ...plan.bodies.values()].map((c) => [c.key, `/d/${c.key}.txt`] as [string, string]))
+  const { messages: out, stats } = applyPrune(messages, plan, saved, o)
+  const input = (id: string) => out.flatMap((m) => m.toolUses).find((t) => t.tool_use_id === id)!.input
+  assert.deepEqual(
+    [stats.noticeCharsRemoved, stats.briefCharsRemoved, stats.messageCharsRemoved, stats.bodyCharsRemoved],
+    [noticeText('a1', REPORT_BODY).length - out[1]!.text.length, BRIEF.length - (input('ag').prompt as string).length, MSG.length - (input('sm').message as string).length, DOC.length - (input('doc').content as string).length],
+  )
+  assert.equal(stats.textCharsRemoved, stats.noticeCharsRemoved + stats.briefCharsRemoved + stats.messageCharsRemoved + stats.bodyCharsRemoved)
+  assert.ok(Math.min(stats.noticeCharsRemoved, stats.briefCharsRemoved, stats.messageCharsRemoved, stats.bodyCharsRemoved) > 0)
+})
+
 test('the request says how much thinking the conversation holds', () => {
   const api: ApiMessage[] = [
     { role: 'user', content: 'q' },

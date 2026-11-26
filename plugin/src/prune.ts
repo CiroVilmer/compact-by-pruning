@@ -157,6 +157,11 @@ export type Stats = {
   bodiesShortened: number
   /** Characters removed from notices and from what tools were passed; `charsRemoved` counts tool results. */
   textCharsRemoved: number
+  /** The same, by kind: the four add up to `textCharsRemoved`. */
+  noticeCharsRemoved: number
+  briefCharsRemoved: number
+  messageCharsRemoved: number
+  bodyCharsRemoved: number
 }
 
 const isImage = (x: unknown): boolean =>
@@ -469,6 +474,10 @@ export function applyPrune(
     messagesShortened: 0,
     bodiesShortened: 0,
     textCharsRemoved: 0,
+    noticeCharsRemoved: 0,
+    briefCharsRemoved: 0,
+    messageCharsRemoved: 0,
+    bodyCharsRemoved: 0,
   }
   const replacement = new Map<string, string>()
   for (const t of plan.truncations.values()) {
@@ -490,19 +499,31 @@ export function applyPrune(
   // What changes in what a tool was passed: the fields to replace, by the call's tool_use_id.
   // Nothing is shortened unless its full text was saved first.
   const edits = new Map<string, Record<string, string>>()
-  const cutInput = (id: string, cut: Cut, fields: readonly string[], write: (savedAt: string) => string): boolean => {
+  const cutInput = (id: string, cut: Cut, fields: readonly string[], write: (savedAt: string) => string): number => {
     const savedAt = saved.get(cut.key)
     const text = savedAt ? write(savedAt) : cut.text
-    if (text.length >= cut.text.length) return false
+    if (text.length >= cut.text.length) return 0
     // Every field that holds this very text: the engine keeps a second copy of some.
     const input = uses.get(id)?.input ?? {}
     edits.set(id, Object.fromEntries(fields.filter((field) => input[field] === cut.text).map((field) => [field, text])))
     stats.textCharsRemoved += cut.text.length - text.length
-    return true
+    return cut.text.length - text.length
   }
-  for (const [id, cut] of plan.briefs ?? []) if (cutInput(id, cut, ['prompt'], (at) => shortenedBrief(cut.text, at, options.headChars))) stats.briefsShortened++
-  for (const [id, cut] of plan.messages ?? []) if (cutInput(id, cut, MESSAGE_FIELDS, (at) => shortenedMessage(cut.text, at, options.headChars))) stats.messagesShortened++
-  for (const [id, cut] of plan.bodies ?? []) if (cutInput(id, cut, ['content'], (at) => shortenedBody(cut.text, cut.file, at, options.headChars))) stats.bodiesShortened++
+  for (const [id, cut] of plan.briefs ?? []) {
+    const removed = cutInput(id, cut, ['prompt'], (at) => shortenedBrief(cut.text, at, options.headChars))
+    if (removed) stats.briefsShortened++
+    stats.briefCharsRemoved += removed
+  }
+  for (const [id, cut] of plan.messages ?? []) {
+    const removed = cutInput(id, cut, MESSAGE_FIELDS, (at) => shortenedMessage(cut.text, at, options.headChars))
+    if (removed) stats.messagesShortened++
+    stats.messageCharsRemoved += removed
+  }
+  for (const [id, cut] of plan.bodies ?? []) {
+    const removed = cutInput(id, cut, ['content'], (at) => shortenedBody(cut.text, cut.file, at, options.headChars))
+    if (removed) stats.bodiesShortened++
+    stats.bodyCharsRemoved += removed
+  }
 
   // Where each result first appears, and how many results of each row are still to be sent: a
   // result is sent right after its call, and the text of its row rides with the row's last one.
@@ -598,6 +619,7 @@ export function applyPrune(
           out.push({ role: 'user', text, toolUses: [] })
           stats.noticesShortened++
           stats.textCharsRemoved += m.text.length - text.length
+          stats.noticeCharsRemoved += m.text.length - text.length
         } else out.push(m)
         return
       }
