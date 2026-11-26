@@ -944,11 +944,16 @@ there for whoever wants a stricter rule.
   compacted before its transcript file exists, so there the cost line is left out; the second
   prune of the same session, which has one, got it.
 
+- Run on a real session on 2026-11-26 (`docs/evaluations/2026-11-26-first-v0.5-prune.md`): a
+  clean prune of 42.9%, and a report that read well on the screen and said 34%. It listed the 58
+  images it removed as a count and left them out of the size. An image a tool read comes with
+  the size it is shown at, and width times height over 750 gives its tokens: 79,814 for those
+  58, where 78,584 were measured. Removed images are now sized that way, and counted as 1,400
+  tokens each where no size is given.
+
 ### Open
 
-- Not seen on a screen. The end-to-end run draws nowhere, so whether a row holding several
-  lines reads well, and whether the delay puts it below the compaction, is still to be seen.
-- Not run on a real session.
+- The version with sized images and a saved report is not seated.
 
 ## Verification before building
 

@@ -15,6 +15,10 @@ in fifteen seconds, and nothing said what a prune on a warm cache costs.
   context was going to be written again anyway. If it was warm, how many later calls it takes to
   pay for the rewrite. Measured on real prunes, one that freed 32% paid back in 36 calls, one
   that freed 12% needed 129.
+- **Removed images are sized.** A read image comes with the size it is shown at; width times
+  height over 750 is its weight in tokens. The first real prune with this version removed 58
+  images, a quarter of what it freed, and its report left them out: it said 34% where 43% was
+  freed. They now count in the size, in the cost and in the 10% floor.
 - **A context still over 80% full after a prune gets a line saying so**, and that a handoff to
   a new session frees more.
 - **The report is saved too**, as `prune-<time>.txt` next to the full texts, with the counts
