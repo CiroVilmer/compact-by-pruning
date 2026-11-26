@@ -76,6 +76,8 @@ echo "--- how the engine treated the hook ---"
 grep -h -E "compact-by-pruning.*(loaded \(|bypassed|answered session.compact|skipped|failed)" ./*.log | sed 's/^[^ ]* \[DEBUG\] //' | sed 's/ in [0-9.]*ms//' | sort | uniq -c | cut -c1-190
 echo "--- what the pruner reported ---"
 for l in small-prune pair-prune cuts-prune wide-prune guard-prune small-prune2; do printf '%-13s ' "$l"; grep -h -o 'compact-by-pruning: {.*}' "$l.log" | sort -u | sed 's/compact-by-pruning: //' | cut -c1-520; echo; done
+echo "--- what the person is shown: the report of the cuts fork, as the debug log has it ---"
+grep -h -A8 'compact-by-pruning · ' cuts-prune.log | cut -c1-220
 echo "--- the request before any compaction, as it stood ahead of the puzzle turn ---"
 node "$here/request.mjs" "$work/turn3.request.json"
 echo "--- is anything from before the compaction still sent, or a result sent as missing? (chain.mjs) ---"

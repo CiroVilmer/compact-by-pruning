@@ -129,8 +129,11 @@ own):
 ```
 
 Or for one session, in the shell that starts it. Start a new session afterwards, then run
-`/compact` when the context is large. A toast that begins with `compact-by-pruning:` says what
-was removed, what has to be done again and what was carried across.
+`/compact` when the context is large. A toast gives the size before and after, and a dim row
+stays in the transcript with the report: what was cut by kind, what was carried across, what
+has to be done again, where the full texts are, and what the prune cost. A prune rewrites the
+prompt cache: once the cache has expired (an hour without a request, with the one-hour cache)
+that costs nothing extra, so the best moment to prune is on coming back from a pause.
 
 ## Settings
 
@@ -150,8 +153,9 @@ All read from the session's environment.
 | Path | Role |
 |---|---|
 | `plugin/src/prune.ts` | The pruning rules, as pure functions |
+| `plugin/src/report.ts` | What the person is told: the report's text, the state of the prompt cache, what a rewrite costs |
 | `plugin/hooks/register.ts` | The engine side: the `session.compact` hook |
-| `tests/prune.test.ts` | Unit tests: `node --test tests/prune.test.ts` |
+| `tests/` | Unit tests: `node --test tests/prune.test.ts tests/report.test.ts`; the hooks module against a stand-in for the engine: `node --import ./tests/resolve-ts.mjs --test tests/hook.test.ts` |
 | `e2e/run.sh` | End-to-end test on a scratch session, with the plugin seated |
 | `e2e/chain.mjs`, `e2e/request.mjs`, `e2e/probe/` | Its checks: the transcript after a prune, and the request the model is really sent; the probe is a test-only plugin |
 | `bench/` | Offline bench over local transcripts: `node bench/run.mjs`, `node bench/plugin-check.mjs`; `node bench/evaluate-prune.mjs <session-id>` measures one real prune |

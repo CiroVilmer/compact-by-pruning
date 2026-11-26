@@ -3,6 +3,25 @@
 What changed in the plugin, newest first. The reasons and the measurements behind each change
 are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
 
+## 0.5.0 — 2026-11-26
+
+Prompted by four prunes of one long session: the toast said too much in one line and was gone
+in fifteen seconds, and nothing said what a prune on a warm cache costs.
+
+- **A prune leaves a report in the transcript.** A dim row the model is not sent: the size
+  before and after, what was cut by kind in tokens, what was carried across, what has to be done
+  again, and where the full texts are. The toast is now one line, the size before and after.
+- **The report says what the prune cost.** If the prompt cache had expired, nothing extra: the
+  context was going to be written again anyway. If it was warm, how many later calls it takes to
+  pay for the rewrite. Measured on real prunes, one that freed 32% paid back in 36 calls, one
+  that freed 12% needed 129.
+- **A context still over 80% full after a prune gets a line saying so**, and that a handoff to
+  a new session frees more.
+- **The engine is told the sizes.** It recorded its own guess of the size after a prune, which
+  was off by more than half.
+- **Refusals carry figures and reasons**: how much a prune under the floor would have freed, and
+  why the hook failed when it did.
+
 ## 0.4.0 — 2026-11-25
 
 Prompted by what the first real prune with v0.3 left: 45% of it was what the assistant had

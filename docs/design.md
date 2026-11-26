@@ -900,6 +900,47 @@ Outside evidence, sources opened:
   files whose body was cut and that were read again afterwards; that count decides whether the
   setting becomes the default.
 
+## Implementation v0.5 (2026-11-26): a report that stays, and what a prune costs
+
+Four prunes of one long session (`docs/evaluations/2026-11-25-first-v0.4-prune.md`) showed two
+things the toast did not say. A prune rewrites the prompt cache, and whether that pays depends
+on the cache: the one made after 14 idle hours cost nothing, since the context was going to be
+written again anyway, and of the three made on a warm cache only the one that freed 32% paid
+for itself before the next. And the session's floor kept rising, to 855,038 tokens.
+
+### What changed
+
+1. **The report is a row in the transcript**, written with `$.ui.log`, which the model is not
+   sent. The toast is one line: the size before and after. Where someone is watching, the row is
+   written a moment after the hook returns, since a row written during a compaction lands above
+   it; with nobody watching it is written at once.
+2. **The cut is given by kind, in tokens**: thinking, tool results, notices, briefs and messages,
+   file bodies. The stats count what is removed from each apart.
+3. **The cost line.** The hook reads the last megabyte of the transcript for the last request of
+   the main conversation and the lifetime of its cache. Past that lifetime the prune cost nothing
+   extra. Within it, the calls to pay the rewrite back are
+   (write price × size after − 0.1 × size before) ÷ (0.1 × freed): 39, 88 and 135 where 36, 83
+   and 129 were measured. Left out when the transcript does not say.
+4. **A floor line** when the context is still at 80% of the window or more after the prune.
+5. **The sizes go back to the engine** (`tokensBefore`, `tokensAfter`), whose own figure for the
+   size after was 375,473 where 855,038 was sent.
+6. **Refusals say more**: the tokens a prune under the floor would have freed, and why a failed
+   hook failed.
+
+Nothing is refused on cost. At the limit something has to be done, and the floor of 10% is
+there for whoever wants a stricter rule.
+
+### Checked so far
+
+- 11 more unit tests of the report, and 5 of the hooks module against a stand-in for the
+  engine, which answers the hook's calls with the shapes the engine's types give. Each of those
+  5 fails when the hook is broken on purpose.
+
+### Open
+
+- Not seated, not run end to end. Whether a transcript row holding several lines reads well, and
+  whether the delay puts it below the compaction, has to be seen on a screen.
+
 ## Verification before building
 
 1. Done, see the spike result of 2026-11-19 above.
