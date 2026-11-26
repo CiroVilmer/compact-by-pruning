@@ -28,7 +28,7 @@ const lastCall = (minutesAgo: number, now: number) => `${JSON.stringify({ type: 
 /** A session as the hook sees it: its settings, its size, its transcript, and what it was shown. */
 function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?: number; watched?: boolean } = {}) {
   const now = Date.parse('2026-01-01T12:00:00.000Z')
-  const shown = { toasts: [] as string[], rows: [] as string[], debug: [] as string[], later: [] as (() => void)[], written: [] as string[] }
+  const shown = { toasts: [] as string[], rows: [] as string[], debug: [] as string[], later: [] as (() => void)[], written: [] as string[], files: new Map<string, string>() }
   const env: Record<string, string> = { COMPACT_BY_PRUNING: 'on', COMPACT_BY_PRUNING_KEEP_MESSAGES: '6', COMPACT_BY_PRUNING_PROTECT_CHARS: '0', ...o.env }
   const tail = lastCall(o.minutesIdle ?? 10, now)
   const $ = {
@@ -40,7 +40,7 @@ function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?
       surfaces: async () => (o.watched ? ['terminal'] : []),
     },
     fs: {
-      write: async (path: string) => { shown.written.push(path) },
+      write: async (path: string, text: string) => { shown.written.push(path); shown.files.set(path, text) },
       stat: async () => ({ size: tail.length }),
       read: async () => tail,
     },
@@ -54,7 +54,7 @@ function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?
 }
 const next = Object.assign(async () => ({ messages: [] }), { error: undefined })
 
-test('a prune leaves a report in the transcript, a one-line toast, and the sizes for the engine', async () => {
+test('a prune leaves a report row, a one-line toast, and hands the sizes back', async () => {
   const { $, shown } = engine()
   const out = await hook($, { trigger: 'manual', messages }, next)
   assert.equal(shown.toasts.length, 1)
@@ -69,7 +69,17 @@ test('a prune leaves a report in the transcript, a one-line toast, and the sizes
   assert.equal(out.tokensBefore, 20_000)
   assert.ok((out.tokensAfter as number) < 20_000 && (out.tokensAfter as number) > 15_000)
   assert.equal((out.messages as unknown[]).length, messages.length)
-  assert.equal(shown.written.length, 2, 'the result and the brief were saved first')
+  assert.equal(shown.written.length, 3, 'the result and the brief were saved first, then the report')
+})
+
+test('the report is also saved next to the full texts, with the counts behind it', async () => {
+  const { $, shown } = engine()
+  await hook($, { trigger: 'manual', messages }, next)
+  const path = shown.written.at(-1)!
+  assert.equal(path, '/t/session/pruned/prune-2026-01-01T12-00-00.txt', 'a row on the screen is not in the transcript file')
+  const text = shown.files.get(path)!
+  assert.ok(text.startsWith(shown.rows[0]!))
+  assert.equal(JSON.parse(text.split('\n').at(-1)!).resultsShortened, 1)
 })
 
 test('where someone is watching, the report is written after the compaction, not during it', async () => {

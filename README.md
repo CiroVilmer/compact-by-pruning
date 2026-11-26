@@ -130,8 +130,9 @@ own):
 
 Or for one session, in the shell that starts it. Start a new session afterwards, then run
 `/compact` when the context is large. A toast gives the size before and after, and a dim row
-stays in the transcript with the report: what was cut by kind, what was carried across, what
-has to be done again, where the full texts are, and what the prune cost. A prune rewrites the
+on the screen holds the report: what was cut by kind, what was carried across, what has to be
+done again, where the full texts are, and what the prune cost. The report is saved next to the
+full texts as well. A prune rewrites the
 prompt cache: once the cache has expired (an hour without a request, with the one-hour cache)
 that costs nothing extra, so the best moment to prune is on coming back from a pause.
 

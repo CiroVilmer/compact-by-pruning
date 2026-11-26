@@ -177,7 +177,8 @@ export const register: Register = (on) => {
     })
     const freed = report.freed
     const share = before ? freed / before : undefined
-    $.ui.log(`compact-by-pruning: ${JSON.stringify({ trigger: e.trigger, agentId: e.agentId ?? null, tail: plan.tail, before: before ?? null, freed, thinking, cache: now === undefined ? null : cacheOf(last, now) ?? null, request: request ? { injectedLeft: request.left, calls: request.batchOf.size } : null, ...s })}`, { to: 'debug' })
+    const counts = JSON.stringify({ trigger: e.trigger, agentId: e.agentId ?? null, tail: plan.tail, before: before ?? null, freed, thinking, cache: now === undefined ? null : cacheOf(last, now) ?? null, request: request ? { injectedLeft: request.left, calls: request.batchOf.size } : null, ...s })
+    $.ui.log(`compact-by-pruning: ${counts}`, { to: 'debug' })
 
     // A rebuilt tool result is text only, and every tool result has to be rebuilt. Images in the
     // newest messages are the ones still in use, so a prune someone asked for stops instead.
@@ -196,9 +197,18 @@ export const register: Register = (on) => {
     }
     const lost = request ? '' : 'loaded skills and background reports were lost: the request could not be read'
     $.ui.toast(`compact-by-pruning: ${[report.headline, lost].filter(Boolean).join(' · ')}`, { timeoutMs: 15_000 })
-    // The full report stays in the transcript, as a row the model is not sent.
-    const text = lost ? `${report.text}
-  lost   ${lost}` : report.text
+    // The full report is a row on the screen, which the model is not sent.
+    const text = lost ? [report.text, `  lost   ${lost}`].join('\n') : report.text
+    // That row is not in the transcript file, so the report is saved with the full texts too,
+    // followed by the counts behind it.
+    if (folder) {
+      try {
+        const stamp = new Date(now ?? (await $.clock.now())).toISOString().slice(0, 19).replace(/:/g, '-')
+        await $.fs.write(`${folder}/prune-${stamp}.txt`, [text, '', counts].join('\n'))
+      } catch {
+        // The report is on the screen and in the debug log all the same.
+      }
+    }
     let watched = false
     try {
       watched = (await $.session.surfaces()).length > 0
@@ -209,7 +219,8 @@ export const register: Register = (on) => {
     else $.ui.log(text)
     return {
       messages: pruned.messages as unknown as SessionMessage[],
-      // The engine records these as the compaction's sizes; its own guess of the size after is far off.
+      // For the hooks above this one. The engine's own record of the compaction keeps its own
+      // figures whatever is handed back here, as an end-to-end run showed.
       ...(before !== undefined && report.after !== undefined ? { tokensBefore: before, tokensAfter: report.after } : {}),
     }
     // A hook that fails is skipped and the built-in summary would run unannounced.

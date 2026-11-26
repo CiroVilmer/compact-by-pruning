@@ -910,8 +910,9 @@ for itself before the next. And the session's floor kept rising, to 855,038 toke
 
 ### What changed
 
-1. **The report is a row in the transcript**, written with `$.ui.log`, which the model is not
-   sent. The toast is one line: the size before and after. Where someone is watching, the row is
+1. **The report is a row on the screen**, written with `$.ui.log`, which the model is not
+   sent. The row is not in the transcript file, so the report is also saved next to the full
+   texts as `prune-<time>.txt`, followed by the counts behind it. The toast is one line: the size before and after. Where someone is watching, the row is
    written a moment after the hook returns, since a row written during a compaction lands above
    it; with nobody watching it is written at once.
 2. **The cut is given by kind, in tokens**: thinking, tool results, notices, briefs and messages,
@@ -922,8 +923,9 @@ for itself before the next. And the session's floor kept rising, to 855,038 toke
    (write price × size after − 0.1 × size before) ÷ (0.1 × freed): 39, 88 and 135 where 36, 83
    and 129 were measured. Left out when the transcript does not say.
 4. **A floor line** when the context is still at 80% of the window or more after the prune.
-5. **The sizes go back to the engine** (`tokensBefore`, `tokensAfter`), whose own figure for the
-   size after was 375,473 where 855,038 was sent.
+5. **The sizes are handed back** (`tokensBefore`, `tokensAfter`) for any hook above this one.
+   The engine's own record of a compaction keeps its own figures all the same: 375,473 after a
+   prune that sent 855,038, and in the end-to-end run 26,959 where about 87,000 went out.
 6. **Refusals say more**: the tokens a prune under the floor would have freed, and why a failed
    hook failed.
 
@@ -932,14 +934,21 @@ there for whoever wants a stricter rule.
 
 ### Checked so far
 
-- 11 more unit tests of the report, and 5 of the hooks module against a stand-in for the
-  engine, which answers the hook's calls with the shapes the engine's types give. Each of those
-  5 fails when the hook is broken on purpose.
+- 11 more unit tests of the report, and 6 of the hooks module against a stand-in for the
+  engine, which answers the hook's calls with the shapes the engine's types give. The first 5
+  were written after the code and fail when the hook is broken on purpose.
+- Seated and run end to end on 2026-11-26. Every pruned fork is clean as before, and the debug
+  log of each holds the report as written: in the fork with every cut, the size before and
+  after, `tool results 16K (6) · thinking 2K · file bodies 701 (1) · briefs and messages 549
+  (1) · notices 149 (1) · 1 image`, what was carried and where the texts are. A fork is
+  compacted before its transcript file exists, so there the cost line is left out; the second
+  prune of the same session, which has one, got it.
 
 ### Open
 
-- Not seated, not run end to end. Whether a transcript row holding several lines reads well, and
-  whether the delay puts it below the compaction, has to be seen on a screen.
+- Not seen on a screen. The end-to-end run draws nowhere, so whether a row holding several
+  lines reads well, and whether the delay puts it below the compaction, is still to be seen.
+- Not run on a real session.
 
 ## Verification before building
 
