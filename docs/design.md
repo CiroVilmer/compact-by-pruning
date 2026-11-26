@@ -951,9 +951,14 @@ there for whoever wants a stricter rule.
   58, where 78,584 were measured. Removed images are now sized that way, and counted as 1,400
   tokens each where no size is given.
 
+- Seated again and run end to end on 2026-11-26 with the saved report and the sized images.
+  Every pruned fork is clean, and each left its `prune-<time>.txt` next to the full texts: the
+  report as shown, then the counts. The run's one image is a single pixel, so it weighs nothing
+  there; the sizing rests on the unit test and on the 58 images of the real session.
+
 ### Open
 
-- The version with sized images and a saved report is not seated.
+- The saved report and the sized images have not run on a real session.
 
 ## Verification before building
 
