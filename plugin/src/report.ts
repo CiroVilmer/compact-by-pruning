@@ -74,7 +74,7 @@ export type ReportInput = {
   window?: number
   /** What was cut, by kind, in estimated tokens; `items` when the kind is counted. */
   cut: readonly { what: string; tokens: number; items?: number }[]
-  /** Images removed from tool results: counted, not sized. */
+  /** Images removed from tool results, each to read again; their weight is an entry of `cut`. */
   images: number
   /** Tool searches whose loaded tools the prune unloaded. */
   toolSearches: number
@@ -101,7 +101,6 @@ export function buildReport(input: ReportInput): { headline: string; text: strin
 
   const lines: string[] = []
   const cut = [...input.cut].filter((c) => c.tokens > 0).sort((a, b) => b.tokens - a.tokens).map((c) => `${c.what} ${tokens(c.tokens)}${c.items ? ` (${c.items})` : ''}`)
-  if (input.images) cut.push(plural(input.images, 'image', 'images'))
   if (cut.length) lines.push(`cut    ${cut.join(' · ')}`)
   lines.push(`kept   ${['prompts and replies untouched', input.carried ? `${plural(input.carried, 'skill or background report', 'skills and background reports')} carried across` : ''].filter(Boolean).join(' · ')}`)
   const redo = [input.toolSearches ? `${plural(input.toolSearches, 'tool search', 'tool searches')} to run again` : '', input.images ? `${plural(input.images, 'image', 'images')} to read again` : ''].filter(Boolean)

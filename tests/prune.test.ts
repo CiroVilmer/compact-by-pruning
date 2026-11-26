@@ -1,7 +1,7 @@
 // Run: node --test tests/prune.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DEFAULTS, applyPrune, planPrune, readRequest, shortened } from '../plugin/src/prune.ts'
+import { DEFAULTS, IMAGE_TOKENS_UNSIZED, applyPrune, planPrune, readRequest, shortened } from '../plugin/src/prune.ts'
 import type { ApiMessage, Message, Options } from '../plugin/src/prune.ts'
 
 const big = (tag: string) => Array.from({ length: 80 }, (_, k) => `${tag} line ${k} with enough text to be a real line`).join('\n')
@@ -224,6 +224,16 @@ test('an image in a tool result is replaced by a note, and counted', () => {
   assert.match(text('s'), /cannot be shown again/)
   assert.equal(stats.imagesRemoved, 2)
   assert.equal(stats.imagesRemovedInTail, 1)
+})
+
+test('a removed image is sized from its dimensions, and by a typical figure when it has none', () => {
+  const sized: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'p', text: '', isError: false, result: { type: 'image', file: { dimensions: { originalWidth: 3000, originalHeight: 2000, displayWidth: 1500, displayHeight: 1000 } } } }], handle: 'res-p' }
+  const bare: Message = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 's', text: 'page title: Home', isError: false, result: [{ type: 'text' }, { type: 'image' }] }], handle: 'res-s' }
+  const one = [user('old'), call('p', 'Read', { file_path: 'plot.png' }), sized, say('seen'), ...tail(6)]
+  const two = [user('old'), call('s', 'mcp__browser__screenshot', {}), bare, say('seen'), ...tail(6)]
+  // An image costs about its displayed width times height over 750, in tokens.
+  assert.equal(applyPrune(one, planPrune(one, opts), new Map(), opts).stats.imageTokensRemoved, 2000)
+  assert.equal(applyPrune(two, planPrune(two, opts), new Map(), opts).stats.imageTokensRemoved, IMAGE_TOKENS_UNSIZED)
 })
 
 test('each call of a parallel batch is followed at once by its own result', () => {

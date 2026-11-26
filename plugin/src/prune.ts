@@ -148,6 +148,8 @@ export type Stats = {
   charsRemoved: number
   imagesRemoved: number
   imagesRemovedInTail: number
+  /** What the removed images weighed, in tokens: sized from their dimensions where known. */
+  imageTokensRemoved: number
   toolSearchesCleared: number
   injectedKept: number
   injectedChars: number
@@ -166,6 +168,20 @@ export type Stats = {
 
 const isImage = (x: unknown): boolean =>
   typeof x === 'object' && x !== null && (x as { type?: unknown }).type === 'image'
+/**
+ * What an image of unknown size is counted as, in tokens: on four real prunes the images
+ * removed weighed 1,300 to 2,000 each.
+ */
+export const IMAGE_TOKENS_UNSIZED = 1400
+/** An image costs about its displayed width times height over 750, in tokens. */
+const PIXELS_PER_TOKEN = 750
+/** What the images of a tool result weigh in context. A read file says how large it is shown. */
+export function imageTokens(result: unknown): number {
+  const shown = (result as { file?: { dimensions?: { displayWidth?: unknown; displayHeight?: unknown } } } | undefined)?.file?.dimensions
+  if (isImage(result) && typeof shown?.displayWidth === 'number' && typeof shown.displayHeight === 'number') return Math.round((shown.displayWidth * shown.displayHeight) / PIXELS_PER_TOKEN)
+  const images = Array.isArray(result) ? result.filter(isImage).length : 1
+  return Math.max(1, images) * IMAGE_TOKENS_UNSIZED
+}
 /** A result that holds something a text rebuild cannot carry. */
 export function holdsImage(r: ToolResult): boolean {
   if (isImage(r.result)) return true
@@ -466,6 +482,7 @@ export function applyPrune(
     charsRemoved: 0,
     imagesRemoved: 0,
     imagesRemovedInTail: 0,
+    imageTokensRemoved: 0,
     toolSearchesCleared: 0,
     injectedKept: 0,
     injectedChars: 0,
@@ -579,6 +596,7 @@ export function applyPrune(
         const file = use && FILE_TOOLS.has(use.tool) && typeof use.input.file_path === 'string' ? use.input.file_path : undefined
         text = [text.trim(), imageNote(use?.tool ?? 'tool', file)].filter(Boolean).join('\n')
         stats.imagesRemoved++
+        stats.imageTokensRemoved += imageTokens(r.result)
         if (index >= plan.tail) stats.imagesRemovedInTail++
       }
       // Appended the way the request had it: after the output, a blank line before each.

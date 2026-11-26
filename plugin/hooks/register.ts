@@ -12,7 +12,7 @@ import type { LastRequest } from '../src/report.js'
 /**
  * Below this estimated share of the context, a prune is not worth it: every prune rewrites the
  * prompt cache and costs the model all the thinking it had kept, so it should be rare and large.
- * The estimate counts what is shortened and the thinking that is dropped. Images are not sized.
+ * The estimate counts what is shortened, the thinking that is dropped and the images removed.
  */
 const MIN_REDUCTION = 0.1
 /** Characters per token of tool output: 2.2 in the bench, 2.23 to 2.33 on the real prunes. */
@@ -168,6 +168,7 @@ export const register: Register = (on) => {
         { what: 'notices', tokens: prose(s.noticeCharsRemoved), items: s.noticesShortened },
         { what: 'briefs and messages', tokens: prose(s.briefCharsRemoved + s.messageCharsRemoved), items: s.briefsShortened + s.messagesShortened },
         { what: 'file bodies', tokens: prose(s.bodyCharsRemoved), items: s.bodiesShortened },
+        { what: 'images', tokens: s.imageTokensRemoved, items: s.imagesRemoved },
       ],
       images: s.imagesRemoved,
       toolSearches: s.toolSearchesCleared,

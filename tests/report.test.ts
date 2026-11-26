@@ -55,6 +55,7 @@ const input: ReportInput = {
     { what: 'notices', tokens: 13_567, items: 7 },
     { what: 'briefs and messages', tokens: 22_425, items: 10 },
     { what: 'file bodies', tokens: 0, items: 0 },
+    { what: 'images', tokens: 0, items: 7 },
   ],
   images: 7,
   toolSearches: 1,
@@ -73,8 +74,11 @@ test('the report opens with the size before and after', () => {
 
 test('what was cut is listed largest first, with how many items, and nothing that was not cut', () => {
   const cut = buildReport(input).text.split('\n').find((l) => l.trimStart().startsWith('cut'))!
-  assert.equal(cut, '  cut    thinking 59K · briefs and messages 22K (10) · notices 14K (7) · results 3K (12) · 7 images')
-  assert.ok(!cut.includes('file bodies'))
+  assert.equal(cut, '  cut    thinking 59K · briefs and messages 22K (10) · notices 14K (7) · results 3K (12)')
+  assert.ok(!cut.includes('file bodies') && !cut.includes('images'), 'nothing that weighed nothing')
+  const sized = buildReport({ ...input, cut: [...input.cut.slice(0, 5), { what: 'images', tokens: 9_800, items: 7 }] })
+  assert.match(sized.text.split('\n')[1]!, /notices 14K \(7\) · images 10K \(7\) · results 3K \(12\)$/)
+  assert.equal(sized.freed, 98_039 + 9_800, 'images count in what was freed')
 })
 
 test('the report says what was carried, what has to be done again and where the full texts are', () => {
