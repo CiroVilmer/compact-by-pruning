@@ -3,6 +3,22 @@
 What changed in the plugin, newest first. The reasons and the measurements behind each change
 are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
 
+## 0.6.0 — 2026-12-03
+
+Prompted by three prunes with v0.5 read against their saved reports: all clean, 42 to 46%
+freed, and each report a few points too generous.
+
+- **Thinking is sized block by block.** The report, the cost line and the 10% floor divided the
+  signatures of the thinking blocks by one ratio. A signature is about 900 characters whatever
+  its block holds, plus 3.5 for each token, so on sessions that think in many short blocks the
+  ratio ran 19 to 30% over and the reports said 1.5 to 4.9 points more than was freed. Block by
+  block the figure is within 7% of what was billed on nine real prunes.
+- **Old notices inside tool results are shortened.** A notice that arrives while a tool runs is
+  carried inside that tool's result. It was carried whole by every prune from then on, where the
+  same notice in a row of its own was shortened. Old and over 1,500 characters, it now becomes
+  the same note, in the wrapper the engine gave it, once its full text is saved. A message typed
+  mid-turn travels the same way and is still never touched.
+
 ## 0.5.0 — 2026-11-26
 
 Prompted by four prunes of one long session: the toast said too much in one line and was gone

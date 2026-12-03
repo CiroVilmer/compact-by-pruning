@@ -1,6 +1,6 @@
 {
   "name": "compact-by-pruning",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Answers a compaction with the same conversation, pruned instead of summarised: thinking dropped; old large tool results, background notices, and briefs and messages to subagents shortened and saved to disk; prompts and replies untouched. Off unless COMPACT_BY_PRUNING=on.",
   "author": { "name": "Ciro Vilmer", "url": "https://github.com/CiroVilmer" },
   "homepage": "https://github.com/CiroVilmer/compact-by-pruning",

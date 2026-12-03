@@ -7,7 +7,8 @@ in order. What goes:
 - thinking, all of it;
 - the body of old, large tool results, cut to its first 300 characters plus a note that says the
   output is incomplete and where the rest is;
-- old, large notices from background tasks and subagents, and old, long briefs and messages the
+- old, large notices from background tasks and subagents, in a row of their own or inside the
+  result of the tool that was running when they arrived, and old, long briefs and messages the
   assistant sent to subagents, cut the same way;
 - only if you ask for it: the body of old documents the assistant wrote to prose files.
 

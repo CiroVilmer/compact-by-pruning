@@ -960,6 +960,45 @@ there for whoever wants a stricter rule.
 
 - The saved report and the sized images have not run on a real session.
 
+## Implementation v0.6 (2026-12-03): thinking sized by block, notices inside results
+
+Three prunes with v0.5 on three projects (`docs/evaluations/2026-12-03-three-v0.5-prunes.md`)
+were the first read against their saved reports. All clean, 42 to 46% freed, nothing lost,
+nothing cut fetched again in 226 tool calls. Each report said 1.5 to 4.9 points more than was
+freed.
+
+### What changed
+
+1. **Thinking is sized block by block.** The hook divided the signatures of all thinking blocks
+   by 4.45, the ratio of the first sessions. Over 856 responses with one thinking block, a
+   signature is about 870 characters plus 3.4 for each token: 17 characters a token under 100
+   tokens, 3.7 from 2,000. `readRequest` now gives `thinkingTokens`, each block as
+   (characters − 900) ÷ 3.5. On the nine real prunes on record that is within 7% of what was
+   billed; the flat ratio runs from −6% to +30%, the worst on sessions of many short blocks.
+2. **Old notices inside tool results are shortened.** A notice that arrives while a tool runs
+   sits inside that tool's result, in the request at first and in the row once a prune has
+   carried it. `planPrune` now takes what the request holds there, and plans the old ones over
+   1,500 characters; `applyPrune` replaces each with the note a row-level notice gets, inside
+   the `<system-reminder>` opening the engine gave it, so a later prune still tells it from
+   the tool's own output and does not shorten it twice. After the three prunes above these
+   notices were 15,049, 32,942 and 52,677 characters.
+
+Left as they are, by the same evaluation: results under 1,500 characters, which average 350 and
+would not get shorter; shell commands and Edit strings, 4,000 to 7,000 tokens a session; code
+file bodies.
+
+### Checked so far
+
+- 74 tests, the new ones seen failing first: three of the rules, one of the hooks module.
+- The plugin's own code over 62 real sessions at 500K: all invariants hold.
+
+### Open
+
+- Not seated, not run end to end, not run on a real session.
+- The sizing of thinking was fitted and checked on the same nine prunes.
+- The setting that shortens prose file bodies has still not run on a real session. It would
+  have freed 6,000 to 29,000 tokens more on each of the last three.
+
 ## Verification before building
 
 1. Done, see the spike result of 2026-11-19 above.
