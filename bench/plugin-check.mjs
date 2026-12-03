@@ -56,7 +56,7 @@ for (const file of walk(root)) {
   if (cal.fitted < 1.5) continue
   const { messages, thinkingTokens, batchOf } = toMessages(session, cut)
   const plan = planPrune(messages, OPTIONS)
-  const saved = new Map([...plan.truncations.keys(), ...[...plan.notices.values(), ...plan.briefs.values(), ...plan.messages.values(), ...plan.bodies.values()].map((c) => c.key)].map((key) => [key, `/pruned/${key}.txt`]))
+  const saved = new Map([...plan.truncations.keys(), ...[...plan.notices.values(), ...plan.briefs.values(), ...plan.messages.values(), ...plan.bodies.values(), ...plan.carried.values()].map((c) => c.key)].map((key) => [key, `/pruned/${key}.txt`]))
   const { messages: out, stats } = applyPrune(messages, plan, saved, OPTIONS, { batchOf })
 
   const id = path.basename(file).slice(0, 8)

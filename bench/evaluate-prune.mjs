@@ -95,7 +95,7 @@ function measure(list) {
     prompts: 0, promptChars: 0, assistantTextChars: 0, toolCalls: 0, toolInputChars: 0,
     results: 0, resultChars: 0, imageResults: 0, images: 0, thinkingBlocks: 0,
     skillBodies: 0, skillBodyChars: 0, otherMetaChars: 0, attachments: {},
-    notices: 0, noticeChars: 0, noticesShortened: 0, briefs: 0, briefChars: 0, briefsShortened: 0, thinkingSignatureChars: 0,
+    notices: 0, noticeChars: 0, noticesShortened: 0, briefs: 0, briefChars: 0, briefsShortened: 0, thinkingSignatureChars: 0, thinkingTokensFromSignatures: 0,
   }
   const results = new Map()
   const inputs = new Map()
@@ -133,7 +133,7 @@ function measure(list) {
         c.resultChars += text.length
         if (images.length) c.imageResults++
         c.images += images.length
-      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') { c.thinkingBlocks++; c.thinkingSignatureChars += (b.signature ?? b.data ?? '').length }
+      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') { c.thinkingBlocks++; const chars = (b.signature ?? b.data ?? '').length; c.thinkingSignatureChars += chars; c.thinkingTokensFromSignatures += Math.max(0, (chars - 900) / 3.5) }
     }
   }
   return { totals: c, results, inputs, noticeTexts }
@@ -208,6 +208,17 @@ const cutBodyFiles = new Map()
   }
 }
 const inputCharsCut = (kind) => shortened[kind].charsBefore - shortened[kind].charsAfter
+// Notices carried inside tool results after the prune: how many, and how many of them shortened.
+{
+  const inside = { carried: 0, shortened: 0, chars: 0 }
+  for (const { text } of post.results.values()) for (const part of text.split(/\n\n(?=<system-reminder>\n)/).slice(1)) {
+    if (!/^<system-reminder>\s*\[SYSTEM NOTIFICATION - NOT USER INPUT\]/.test(part)) continue
+    inside.carried++
+    inside.chars += part.length
+    if (part.includes(NOTE)) inside.shortened++
+  }
+  shortened.noticesInsideResults = inside
+}
 
 // ---- Token weights, fitted on this session: the growth of the context from one call to the
 // next against what was added in between.
@@ -456,7 +467,8 @@ const seen = {
 // signatures, and what is cut from notices and briefs. Rebuilt here with the plugin's constants.
 {
   const textChars = shortened.notices.charsBefore - shortened.notices.charsAfter + inputCharsCut('briefs') + inputCharsCut('messages') + inputCharsCut('fileBodies')
-  const tokens = Math.round(shortenedChars / 2.2 + textChars / 2.5) + Math.round(pre.totals.thinkingSignatureChars / 4.45)
+  // Thinking as the plugin sizes it: each signature less its fixed 900 characters, at 3.5 a token.
+  const tokens = Math.round(shortenedChars / 2.2 + textChars / 2.5) + Math.round(pre.totals.thinkingTokensFromSignatures)
   seen.hookEstimateWithThinkingAndText = { tokens, share: round(tokens / lastPre.ctx, 3), signatureCharsPerThinkingToken: thinkPre ? round(pre.totals.thinkingSignatureChars / thinkPre, 2) : null }
 }
 

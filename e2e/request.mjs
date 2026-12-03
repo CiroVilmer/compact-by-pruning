@@ -45,7 +45,7 @@ console.log(JSON.stringify({
   skillBodies: skills.length,
   skillBodiesInPlace: skills.filter((s) => s.role === 'user' && launched(s.at)).length,
   backgroundNotices: notices,
-  shortenedNotices: all.filter((b) => b.type === 'text' && b.text.includes('[compact-by-pruning: a background task reported here')).length,
+  shortenedNotices: all.filter((b) => (b.type === 'text' ? b.text : b.type === 'tool_result' ? textOf(b) : '').includes('[compact-by-pruning: a background task reported here')).length,
   briefs: calls.filter((c) => typeof c.input?.prompt === 'string').length,
   shortenedBriefs: calls.filter((c) => typeof c.input?.prompt === 'string' && c.input.prompt.includes('characters of this brief were removed')).length,
   fileBodies: calls.filter((c) => c.name === 'Write' && typeof c.input?.content === 'string').length,
