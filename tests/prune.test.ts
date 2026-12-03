@@ -649,6 +649,62 @@ test('what is removed from each kind of text is counted apart', () => {
   assert.ok(Math.min(stats.noticeCharsRemoved, stats.briefCharsRemoved, stats.messageCharsRemoved, stats.bodyCharsRemoved) > 0)
 })
 
+test('thinking is sized block by block: a signature is a fixed part plus so much a token', () => {
+  const block = (chars: number) => ({ type: 'thinking', thinking: '', signature: 'x'.repeat(chars) })
+  const api: ApiMessage[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [block(900 + 3500), apiText('answer')] },
+    { role: 'user', content: 'again' },
+    // A short block is nearly all fixed part, and one under it weighs nothing.
+    { role: 'assistant', content: [block(900 + 350), block(400), { type: 'redacted_thinking', data: 'y'.repeat(900 + 700) }, apiUse('a', 'Bash')] },
+  ]
+  assert.equal(readRequest(api).thinkingTokens, 1000 + 100 + 0 + 200)
+})
+
+// A notice that arrived while a tool ran sits inside that tool's result, and a prune carries it.
+const LONG_NOTICE = `<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>a9</task-id>\n<summary>Agent "Audit the forms" finished</summary>\n<result>${big('audit')}</result>\n</task-notification>\n</system-reminder>`
+const LONG_MIDTURN = `<system-reminder>\nThe user sent a new message while you were working:\n${big('typed')}\n</system-reminder>`
+const carrying = [
+  user('q'), call('a', 'Bash', { command: 'sleep 9' }), result('a', 'waited'),
+  // What an earlier prune carried is in the row's own text.
+  call('b', 'Read', { file_path: 'notes.md' }), result('b', `notes\n\n${LONG_NOTICE}`), say('ok'),
+  ...tail(6), call('c', 'Bash', { command: 'sleep 1' }), result('c', 'slept'),
+]
+const inside = new Map([['a', [LONG_NOTICE, LONG_MIDTURN]], ['c', [LONG_NOTICE]]])
+const few: Options = { ...opts, keepNewestMessages: 4 }
+
+test('an old, long notice inside a tool result is planned for shortening; what the user typed mid-turn never is', () => {
+  const plan = planPrune(carrying, few, { inside })
+  assert.deepEqual([...plan.carried.keys()], ['a.carried-0', 'b.carried-0'], 'not the typed message, not the one in the newest messages')
+  assert.equal(plan.carried.get('a.carried-0')!.text, LONG_NOTICE)
+  assert.equal(planPrune(carrying, few).carried.size, 1, 'without the request, only what the rows already hold')
+})
+
+test('a notice shortened inside a result keeps its wrapper, how the report began and where the rest is', () => {
+  const plan = planPrune(carrying, few, { inside })
+  const saved = new Map([...plan.carried.values()].map((c) => [c.key, `/d/${c.key}.txt`] as [string, string]))
+  const { messages: out, stats } = applyPrune(carrying, plan, saved, few, { inside })
+  const text = (id: string) => out.flatMap((m) => m.toolResults ?? []).find((r) => r.tool_use_id === id)!.text
+  const a = text('a')
+  assert.ok(a.startsWith('waited\n\n<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n[compact-by-pruning: a background task reported here (Agent "Audit the forms" finished).'), a.slice(0, 200))
+  assert.ok(a.includes(big('audit').slice(0, 300)) && !a.includes(big('audit').slice(0, 400)), 'the start of the report stays')
+  assert.match(a, /saved at \/d\/a\.carried-0\.txt\.\]\n<\/system-reminder>\n\n<system-reminder>\nThe user sent a new message/)
+  assert.ok(a.endsWith(LONG_MIDTURN), 'the typed message is whole')
+  assert.ok(text('b').startsWith('notes\n\n<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n[compact-by-pruning:'))
+  assert.equal(text('c'), `slept\n\n${LONG_NOTICE}`, 'in the newest messages it is carried whole')
+  assert.equal(stats.carriedNoticesShortened, 2)
+  assert.equal(stats.noticeCharsRemoved, 2 * LONG_NOTICE.length - (a.length - 'waited'.length - 4 - LONG_MIDTURN.length) - (text('b').length - 'notes'.length - 2))
+  assert.equal(stats.textCharsRemoved, stats.noticeCharsRemoved)
+  // A later prune tells the shortened notice from the tool's output, and leaves it alone.
+  const again = out.map((m, k) => ({ ...m, handle: m.handle ?? `again-${k}` }))
+  assert.equal(planPrune(again, { ...few, minDropChars: 100 }).carried.size, 0)
+  const twice = applyPrune(again, planPrune(again, few), new Map(), few)
+  assert.equal(twice.messages.flatMap((m) => m.toolResults ?? []).find((r) => r.tool_use_id === 'a')!.text, a)
+  const unsaved = applyPrune(carrying, plan, new Map(), few, { inside })
+  assert.equal(unsaved.messages.flatMap((m) => m.toolResults ?? []).find((r) => r.tool_use_id === 'a')!.text, `waited\n\n${LONG_NOTICE}\n\n${LONG_MIDTURN}`)
+  assert.equal(unsaved.stats.carriedNoticesShortened, 0)
+})
+
 test('the request says how much thinking the conversation holds', () => {
   const api: ApiMessage[] = [
     { role: 'user', content: 'q' },

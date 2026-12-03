@@ -136,6 +136,11 @@ export type Plan = {
   messages: Map<string, Cut>
   /** Bodies of prose files to shorten, by the tool_use_id of the Write that held them. */
   bodies: Map<string, Cut & { file: string }>
+  /**
+   * Notices carried inside tool results to shorten, by their `key`: the tool_use_id of the
+   * result and the notice's position among what follows its output.
+   */
+  carried: Map<string, Cut>
 }
 export type Stats = {
   messagesBefore: number
@@ -154,6 +159,8 @@ export type Stats = {
   injectedKept: number
   injectedChars: number
   noticesShortened: number
+  /** Notices shortened inside tool results; `noticesShortened` counts the ones in rows of their own. */
+  carriedNoticesShortened: number
   briefsShortened: number
   messagesShortened: number
   bodiesShortened: number
@@ -223,7 +230,20 @@ export type Request = {
    * sessions measured.
    */
   thinkingChars: number
+  /**
+   * What that thinking weighs in context, in tokens, sized block by block. A signature is not
+   * proportional to its thinking: it is about 900 characters whatever the block holds, plus 3.5
+   * for each token. A flat ratio counted that fixed part as thinking and ran up to 30% over on
+   * sessions that think in many short blocks; this is within 7% on nine real prunes.
+   */
+  thinkingTokens: number
 }
+
+/** The part of a thinking block's signature that does not grow with the thinking, in characters. */
+const SIGNATURE_FIXED_CHARS = 900
+/** Characters a signature grows by for each token of thinking. */
+const SIGNATURE_CHARS_PER_TOKEN = 3.5
+const thinkingTokensOf = (signatureChars: number): number => Math.max(0, (signatureChars - SIGNATURE_FIXED_CHARS) / SIGNATURE_CHARS_PER_TOKEN)
 
 /**
  * Injected text worth keeping, by how the engine opens it. Anything else the engine puts next
@@ -240,6 +260,8 @@ const INJECTED_KEPT: readonly RegExp[] = [
 ]
 
 const isKept = (text: string): boolean => INJECTED_KEPT.some((opening) => opening.test(text))
+/** How a notice from a background task opens when the engine puts it inside a tool result. */
+const NOTICE_INSIDE = /^<system-reminder>\s*\[SYSTEM NOTIFICATION - NOT USER INPUT\]/
 /** Where one injected block ends and the next begins inside a tool result. */
 const INJECTED_BREAK = /\n\n(?=<system-reminder>\n)/
 
@@ -253,6 +275,17 @@ export function splitInjected(text: string): { own: string; tail: string[] } {
   const parts = text.split(INJECTED_BREAK)
   const first = parts.findIndex((part, k) => k > 0 && isKept(part))
   return first === -1 ? { own: text, tail: [] } : { own: parts.slice(0, first).join('\n\n'), tail: parts.slice(first) }
+}
+
+/**
+ * What follows a result's own output: what an earlier prune carried inside it, then what the
+ * request holds there now and the rows do not, in that order. Planning and applying both read
+ * it here, so a part has the same position in both.
+ */
+function appendedTo(r: ToolResult, inside?: ReadonlyMap<string, readonly string[]>): { own: string; appended: string[]; fresh: string[] } {
+  const { own, tail } = splitInjected(r.text)
+  const fresh = (inside?.get(r.tool_use_id) ?? []).filter((extra) => !tail.includes(extra))
+  return { own, appended: [...tail, ...fresh], fresh }
 }
 
 /**
@@ -271,12 +304,17 @@ export function readRequest(api: readonly ApiMessage[], rows: readonly Message[]
   const own = new Map<string, string>()
   for (const m of rows) for (const r of m.toolResults ?? []) if (!own.has(r.tool_use_id)) own.set(r.tool_use_id, r.text)
   let thinkingChars = 0
+  let thinkingTokens = 0
+  const thought = (chars: number): void => {
+    thinkingChars += chars
+    thinkingTokens += thinkingTokensOf(chars)
+  }
   api.forEach((m, position) => {
     if (m.role !== 'assistant' || !Array.isArray(m.content)) return
     for (const b of m.content as { type?: unknown; id?: unknown; signature?: unknown; data?: unknown }[]) {
       if (b?.type === 'tool_use' && typeof b.id === 'string') batchOf.set(b.id, position)
-      else if (b?.type === 'thinking' && typeof b.signature === 'string') thinkingChars += b.signature.length
-      else if (b?.type === 'redacted_thinking' && typeof b.data === 'string') thinkingChars += b.data.length
+      else if (b?.type === 'thinking' && typeof b.signature === 'string') thought(b.signature.length)
+      else if (b?.type === 'redacted_thinking' && typeof b.data === 'string') thought(b.data.length)
     }
   })
   for (const m of api) {
@@ -310,11 +348,15 @@ export function readRequest(api: readonly ApiMessage[], rows: readonly Message[]
       }
     }
   }
-  return { after, inside, left, batchOf, thinkingChars }
+  return { after, inside, left, batchOf, thinkingChars, thinkingTokens: Math.round(thinkingTokens) }
 }
 
-/** Decides where the tail starts and what to shorten. Nothing is changed yet. */
-export function planPrune(messages: readonly Message[], options: Options = DEFAULTS): Plan {
+/**
+ * Decides where the tail starts and what to shorten. Nothing is changed yet.
+ * @param request what readRequest found inside tool results: a notice that arrived while a tool
+ *   ran is not in the rows until a prune has carried it there.
+ */
+export function planPrune(messages: readonly Message[], options: Options = DEFAULTS, request: { inside?: ReadonlyMap<string, readonly string[]> } = {}): Plan {
   const results = new Map<string, { index: number; result: ToolResult }>()
   messages.forEach((m, index) => {
     for (const result of m.toolResults ?? []) results.set(result.tool_use_id, { index, result })
@@ -407,7 +449,17 @@ export function planPrune(messages: readonly Message[], options: Options = DEFAU
     if (options.writeBodies === 'prose-small' && body.length >= options.smallBodyChars) continue
     bodies.set(use.tool_use_id, { key: `${use.tool_use_id}.body`, text: body, file })
   }
-  return { tail, truncations, notices, briefs, messages: sent, bodies }
+  // Old notices that arrived while a tool ran. They sit inside that tool's result, where a prune
+  // carries them, and are shortened like the ones in rows of their own. A message the user typed
+  // mid-turn travels the same way and is never touched.
+  const carried = new Map<string, Cut>()
+  for (const [id, { index, result }] of results) {
+    if (index >= tail) continue
+    appendedTo(result, request.inside).appended.forEach((part, k) => {
+      if (NOTICE_INSIDE.test(part) && part.length >= options.minDropChars && !part.includes(NOTE)) carried.set(`${id}.carried-${k}`, { key: `${id}.carried-${k}`, text: part })
+    })
+  }
+  return { tail, truncations, notices, briefs, messages: sent, bodies, carried }
 }
 
 /** Characters of a notice's summary that stay in its shortened form. */
@@ -421,6 +473,14 @@ export function shortenedNotice(text: string, savedAt: string, headChars: number
   const head = (text.match(/<result>([\s\S]*?)(<\/result>|$)/)?.[1] ?? '').trimStart().slice(0, headChars)
   const began = head ? ` Its report began:]\n${head}\n[` : ' '
   return `${NOTE} a background task reported here${what}. This is its notice, shortened to free context, not a message from the user.${began}${text.length - head.length} of ${text.length} characters were removed. The full notice is saved at ${savedAt}.]`
+}
+
+/**
+ * What a notice shortened inside a tool result reads as: the same note, in the wrapper the
+ * engine gave it, so that a later prune still tells it from the tool's own output.
+ */
+export function shortenedCarriedNotice(text: string, savedAt: string, headChars: number): string {
+  return `<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n${shortenedNotice(text, savedAt, headChars)}\n</system-reminder>`
 }
 
 /** What a shortened brief reads as: its start, then where the rest went. */
@@ -487,6 +547,7 @@ export function applyPrune(
     injectedKept: 0,
     injectedChars: 0,
     noticesShortened: 0,
+    carriedNoticesShortened: 0,
     briefsShortened: 0,
     messagesShortened: 0,
     bodiesShortened: 0,
@@ -578,14 +639,20 @@ export function applyPrune(
         stats.injectedChars += extra.length
       }
       // What an earlier prune carried inside this result, then what the request holds there now.
-      const { own, tail } = splitInjected(r.text)
-      const appended = [...tail]
-      for (const extra of request.inside?.get(r.tool_use_id) ?? []) {
-        if (tail.includes(extra)) continue
-        appended.push(extra)
-        stats.injectedKept++
-        stats.injectedChars += extra.length
-      }
+      const { own, appended: whole, fresh } = appendedTo(r, request.inside)
+      stats.injectedKept += fresh.length
+      stats.injectedChars += fresh.reduce((n, extra) => n + extra.length, 0)
+      // An old notice among them is shortened, once its full text is saved.
+      const appended = whole.map((part, k) => {
+        const cut = plan.carried?.get(`${r.tool_use_id}.carried-${k}`)
+        const savedAt = cut && cut.text === part ? saved.get(cut.key) : undefined
+        const short = savedAt ? shortenedCarriedNotice(part, savedAt, options.headChars) : part
+        if (short.length >= part.length) return part
+        stats.carriedNoticesShortened++
+        stats.noticeCharsRemoved += part.length - short.length
+        stats.textCharsRemoved += part.length - short.length
+        return short
+      })
       let text = replacement.get(r.tool_use_id) ?? own
       const loaded = loadedTools(r, uses.get(r.tool_use_id))
       if (loaded) {

@@ -19,12 +19,6 @@ const MIN_REDUCTION = 0.1
 const CHARS_PER_TOKEN = 2.2
 /** Characters per token of notices, briefs, messages and documents, which are prose: 2.5 to 2.8 on the real prunes. */
 const TEXT_CHARS_PER_TOKEN = 2.5
-/**
- * Characters of a thinking block's signature per token it costs in context: 4.35, 4.45 and 4.53
- * on the three real sessions measured. Thinking was 13 to 16% of their context, and an estimate
- * without it once came within a point of refusing a prune that freed 28%.
- */
-const SIGNATURE_CHARS_PER_TOKEN = 4.45
 const SAVE_BATCH = 16
 /**
  * How much of the end of the transcript is read to find the last request and the lifetime of
@@ -97,7 +91,7 @@ export const register: Register = (on) => {
     if (!request && e.trigger !== 'auto' && !injectedLossAllowed) {
       return { skip: 'compact-by-pruning: the request could not be read, so loaded skills and messages typed mid-turn would be lost; nothing was changed. Set COMPACT_BY_PRUNING_ALLOW_INJECTED_LOSS=on to prune without them.' }
     }
-    const plan = planPrune(messages, options)
+    const plan = planPrune(messages, options, request)
 
     // Full texts go to disk first; what could not be saved is not shortened.
     const saved = new Map<string, string>()
@@ -116,6 +110,7 @@ export const register: Register = (on) => {
         ...plan.briefs.values(),
         ...plan.messages.values(),
         ...plan.bodies.values(),
+        ...plan.carried.values(),
       ]
       for (let i = 0; i < todo.length; i += SAVE_BATCH) {
         await Promise.all(todo.slice(i, i + SAVE_BATCH).map(async (t) => {
@@ -156,7 +151,8 @@ export const register: Register = (on) => {
         last = undefined
       }
     }
-    const thinking = Math.round((request?.thinkingChars ?? 0) / SIGNATURE_CHARS_PER_TOKEN)
+    // Thinking cannot be read, but each block's signature says how much there was (readRequest).
+    const thinking = request?.thinkingTokens ?? 0
     const prose = (chars: number): number => Math.round(chars / TEXT_CHARS_PER_TOKEN)
     // Only what is true of this prune: what went, what has to be done again, what was kept.
     const report = buildReport({
@@ -165,7 +161,7 @@ export const register: Register = (on) => {
       cut: [
         { what: 'thinking', tokens: thinking },
         { what: 'tool results', tokens: Math.round(s.charsRemoved / CHARS_PER_TOKEN), items: s.resultsShortened },
-        { what: 'notices', tokens: prose(s.noticeCharsRemoved), items: s.noticesShortened },
+        { what: 'notices', tokens: prose(s.noticeCharsRemoved), items: s.noticesShortened + s.carriedNoticesShortened },
         { what: 'briefs and messages', tokens: prose(s.briefCharsRemoved + s.messageCharsRemoved), items: s.briefsShortened + s.messagesShortened },
         { what: 'file bodies', tokens: prose(s.bodyCharsRemoved), items: s.bodiesShortened },
         { what: 'images', tokens: s.imageTokensRemoved, items: s.imagesRemoved },

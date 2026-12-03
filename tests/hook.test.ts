@@ -26,7 +26,7 @@ const messages = [
 const lastCall = (minutesAgo: number, now: number) => `${JSON.stringify({ type: 'assistant', timestamp: new Date(now - minutesAgo * 60_000).toISOString(), message: { id: 'm', model: 'claude', usage: { cache_creation_input_tokens: 9, cache_creation: { ephemeral_1h_input_tokens: 9 } } } })}\n`
 
 /** A session as the hook sees it: its settings, its size, its transcript, and what it was shown. */
-function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?: number; watched?: boolean } = {}) {
+function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?: number; watched?: boolean; api?: unknown[] } = {}) {
   const now = Date.parse('2026-01-01T12:00:00.000Z')
   const shown = { toasts: [] as string[], rows: [] as string[], debug: [] as string[], later: [] as (() => void)[], written: [] as string[], files: new Map<string, string>() }
   const env: Record<string, string> = { COMPACT_BY_PRUNING: 'on', COMPACT_BY_PRUNING_KEEP_MESSAGES: '6', COMPACT_BY_PRUNING_PROTECT_CHARS: '0', ...o.env }
@@ -34,7 +34,7 @@ function engine(o: { env?: Record<string, string>; tokens?: number; minutesIdle?
   const $ = {
     env: { get: async (name: string) => env[name] },
     session: {
-      messages: async () => [],
+      messages: async () => o.api ?? [],
       info: async () => ({ transcriptPath: '/t/session.jsonl' }),
       usage: async () => ({ startedAt: 0, context: { tokens: o.tokens ?? 20_000, window: 200_000 }, rateLimits: [] }),
       surfaces: async () => (o.watched ? ['terminal'] : []),
@@ -80,6 +80,23 @@ test('the report is also saved next to the full texts, with the counts behind it
   const text = shown.files.get(path)!
   assert.ok(text.startsWith(shown.rows[0]!))
   assert.equal(JSON.parse(text.split('\n').at(-1)!).resultsShortened, 1)
+})
+
+test('thinking is sized from the request, and an old notice inside a result is shortened with the others', async () => {
+  const notice = `<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>\n<task-id>a9</task-id>\n<summary>Agent \"Audit\" finished</summary>\n<result>${big('audit')}</result>\n</task-notification>\n</system-reminder>`
+  const api = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'x'.repeat(900 + 7000) }, { type: 'tool_use', id: 'a', name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: `${big('out')}\n\n${notice}` }] },
+  ]
+  const { $, shown } = engine({ api })
+  const out = await hook($, { trigger: 'manual', messages }, next)
+  const cut = shown.rows[0]!.split('\n').find((l) => l.trimStart().startsWith('cut'))!
+  assert.match(cut, /thinking 2K/, 'a signature of 7,900 characters is 2,000 tokens of thinking')
+  assert.match(cut, /notices \dK \(1\)/)
+  const result = (out.messages as { toolResults?: { tool_use_id: string; text: string }[] }[]).flatMap((m) => m.toolResults ?? []).find((r) => r.tool_use_id === 'a')!
+  assert.match(result.text, /\n\n<system-reminder>\n\[SYSTEM NOTIFICATION - NOT USER INPUT\]\n\[compact-by-pruning: a background task reported here/)
+  assert.ok(shown.written.includes('/t/session/pruned/a.carried-0.txt'), 'its full text was saved first')
 })
 
 test('where someone is watching, the report is written after the compaction, not during it', async () => {
