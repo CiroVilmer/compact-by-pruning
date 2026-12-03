@@ -991,10 +991,16 @@ file bodies.
 
 - 74 tests, the new ones seen failing first: three of the rules, one of the hooks module.
 - The plugin's own code over 62 real sessions at 500K: all invariants hold.
+- Seated and run end to end on 2026-12-03. In the fork with the size limit lowered, the notice
+  that had arrived while a shell command ran goes out inside that command's result as the note,
+  in its `<system-reminder>` opening, and its 930 characters are saved next to the other full
+  texts; the report counts it with the notice from the row of its own. In the other forks it is
+  carried whole. Every pruned fork: nothing from before the compaction sent, no result sent as
+  missing, no reply twice, both skill bodies there.
 
 ### Open
 
-- Not seated, not run end to end, not run on a real session.
+- Not run on a real session.
 - The sizing of thinking was fitted and checked on the same nine prunes.
 - The setting that shortens prose file bodies has still not run on a real session. It would
   have freed 6,000 to 29,000 tokens more on each of the last three.
