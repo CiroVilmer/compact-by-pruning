@@ -1,0 +1,36 @@
+name: release
+
+# A tag v<version> publishes a GitHub release whose notes are that version's section of the
+# changelog. The tag, the plugin's manifest and the changelog have to agree, and the tests pass.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: The tag, the manifest and the changelog agree
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/check-release.mjs --tag "$TAG"
+      - name: Unit tests of the pruning rules and of the report
+        run: node --test tests/prune.test.ts tests/report.test.ts
+      - name: The hooks module against a stand-in for the engine
+        run: node --import ./tests/resolve-ts.mjs --test tests/hook.test.ts
+      - name: Self-test of the bench
+        run: node bench/selftest.mjs
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node scripts/check-release.mjs --notes > notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag

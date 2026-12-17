@@ -3,6 +3,10 @@
 What changed in the plugin, newest first. The reasons and the measurements behind each change
 are in [docs/design.md](docs/design.md) and [docs/evaluations/](docs/evaluations/).
 
+## Unreleased
+
+Nothing yet.
+
 ## 0.6.0 — 2026-12-03
 
 Prompted by three prunes with v0.5 read against their saved reports: all clean, 42 to 46%

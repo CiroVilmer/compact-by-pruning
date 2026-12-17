@@ -26,3 +26,5 @@ jobs:
         run: node --import ./tests/resolve-ts.mjs --test tests/hook.test.ts
       - name: Self-test of the bench
         run: node bench/selftest.mjs
+      - name: The plugin's version has its entry in the changelog
+        run: node scripts/check-release.mjs
