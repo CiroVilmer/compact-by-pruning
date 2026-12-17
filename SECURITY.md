@@ -17,10 +17,14 @@ transcripts should say exactly what it does.
   `COMPACT_BY_PRUNING=on`.
 - Reads the conversation Claude Code hands it and the same conversation as the next request
   would carry it.
+- Reads the last megabyte of the session's own transcript file, to find when the last request
+  was sent and how long its prompt cache lives. Nothing from it is kept but those two facts.
 - Writes the full text of everything it shortens (tool results, notices from background tasks,
-  briefs to subagents) to `<transcript folder>/<session id>/pruned/`, in clear text, so the
-  agent can read it again. These files hold whatever your tools printed, secrets included, and nothing
-  deletes them: remove the folder yourself when the session is no longer needed.
+  briefs and messages to subagents and, if you turn that on, the bodies of prose files) to
+  `<transcript folder>/<session id>/pruned/`, in clear text, so the agent can read it again,
+  and one report for each prune, with its counts. These files hold whatever your tools printed,
+  secrets included, and nothing deletes them: remove the folder yourself when the session is no
+  longer needed.
 - Makes no network request and starts no process.
 
 **The bench** (`bench/`), which you run by hand:

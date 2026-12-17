@@ -22,18 +22,26 @@ The built-in compaction replaces the conversation with a summary written by a mo
 is a guess at what will matter later. This plugin removes only what can be fetched again or what
 the API would not accept back, and leaves a note wherever it removed something.
 
+**What this does to the model's reasoning is still being evaluated.** A prune removes all the
+thinking the model had kept. So far that does not seem to change how the model works much: in
+the sessions pruned to date it went on working well. That is what use has shown, not a
+measurement. A more thorough benchmark is planned.
+
 ## Status
 
 Early, and used by one person. It is unit-tested, checked against real transcripts and run end
-to end on scratch sessions (`e2e/run.sh`). It has run on three real long sessions and freed
-43%, 46% and 28% of the context. All three are measured in [docs/evaluations/](docs/evaluations/),
-faults included. The third, an orchestrating session, is why notices and briefs are shortened:
-its second prune, the first with those cuts, freed 32%. Shortening messages to subagents and,
-on request, the bodies of prose files is newer: it passes the unit tests, the check over real
-transcripts and the end-to-end test, and has not yet run on a real session.
+to end on scratch sessions (`e2e/run.sh`). Ten real prunes on seven long sessions are measured
+in [docs/evaluations/](docs/evaluations/), faults included. The first prune of a session freed
+28 to 46% of its context; a second, third and fourth prune of one session freed less each time.
+Since v0.3.1 none of them lost anything it was not meant to remove.
 
-Developed and tested on Claude Code 2.1.328 on Windows. It depends on the plugin hook for
-compaction (`session.compact`), which is a young API: a new Claude Code version can break it.
+Not yet run on a real session: the setting that shortens the bodies of prose files, an
+automatic compaction at the context limit, and a subagent's own compaction. Not tested at all:
+the install on a personal plan (see below).
+
+Developed and tested on Claude Code 2.1.328 to 2.1.335, on Windows. It depends on the plugin
+hook for compaction (`session.compact`), which is a young API: a new Claude Code version can
+break it.
 
 - Why it works the way it does, with every measurement and every failed attempt:
   [docs/design.md](docs/design.md)
@@ -68,8 +76,8 @@ compaction (`session.compact`), which is a young API: a new Claude Code version 
   names the tools and says to search again.
 - If the request cannot be read, so that skills and messages typed mid-turn could not be carried
   across, `/compact` refuses.
-- Saved outputs go next to the transcript, in `<session id>/pruned/<tool call id>.txt`, in clear
-  text. Nothing deletes them.
+- Saved texts go next to the transcript, in `<session id>/pruned/`, in clear text: one file for
+  each thing shortened and one report for each prune. Nothing deletes them.
 
 ## Installing it
 
@@ -133,9 +141,9 @@ Or for one session, in the shell that starts it. Start a new session afterwards,
 `/compact` when the context is large. A toast gives the size before and after, and a dim row
 on the screen holds the report: what was cut by kind, what was carried across, what has to be
 done again, where the full texts are, and what the prune cost. The report is saved next to the
-full texts as well. A prune rewrites the
-prompt cache: once the cache has expired (an hour without a request, with the one-hour cache)
-that costs nothing extra, so the best moment to prune is on coming back from a pause.
+full texts as well. A prune rewrites the prompt cache: once the cache has expired (an hour
+without a request, with the one-hour cache) that costs nothing extra, so the best moment to
+prune is on coming back from a pause.
 
 ## Settings
 
@@ -161,9 +169,9 @@ All read from the session's environment.
 | `e2e/run.sh` | End-to-end test on a scratch session, with the plugin seated |
 | `e2e/chain.mjs`, `e2e/request.mjs`, `e2e/probe/` | Its checks: the transcript after a prune, and the request the model is really sent; the probe is a test-only plugin |
 | `bench/` | Offline bench over local transcripts: `node bench/run.mjs`, `node bench/plugin-check.mjs`; `node bench/evaluate-prune.mjs <session-id>` measures one real prune |
-| `scripts/` | The scripts that seat the plugin on one Windows machine |
+| `scripts/` | The scripts that seat the plugin on one Windows machine, and the check a release has to pass |
 | `spike/` | The throwaway experiment that proved the mechanism; not installed by anything |
-| `docs/` | The design record and the evaluation of the first real prune |
+| `docs/` | The design record, and the evaluation of every real prune measured |
 
 Node 24 or later, no dependencies. The bench reads transcripts under `~/.claude/projects` and
 writes reports to `bench/reports/`, which is not committed. Nothing in this repository makes a
