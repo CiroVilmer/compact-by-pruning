@@ -83,15 +83,20 @@ break it.
 
 ### On a personal plan
 
+> [!WARNING]
+> **This install is untested.** The plugin was developed and run on an organization account,
+> where it is seated by an administrator (next section). Nobody has yet installed it on a
+> personal plan. If you do, please open an issue saying whether `/compact` pruned: either
+> answer is useful.
+
 ```
 claude plugin marketplace add CiroVilmer/compact-by-pruning
 claude plugin install compact-by-pruning@compact-by-pruning
 ```
 
-This should be all it takes on a machine with no managed settings and a personal login. It has
-not been tested there: the plugin was developed on an organization account. If `/compact` still
-gives you a summary, run `claude --debug` and look for a line saying the `session.compact` hook
-was bypassed.
+This should be all it takes on a machine with no managed settings and a personal login. If
+`/compact` still gives you a summary, run `claude --debug` and look for a line saying the
+`session.compact` hook was bypassed.
 
 ### On a Team or Enterprise plan, or a machine with managed settings
 

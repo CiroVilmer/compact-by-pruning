@@ -14,6 +14,8 @@ files.
 - Where Claude Code's organization guard loads (a Team or Enterprise login, or a machine with
   managed settings), a plugin installed by a user never answers a compaction: it has to be
   seated by an administrator.
+- The install on a personal plan is untested: the plugin has only run seated on an organization
+  account.
 
 Installation, settings, what it reads and writes, and the design record:
 https://github.com/CiroVilmer/compact-by-pruning
